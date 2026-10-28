@@ -54,6 +54,12 @@ const (
 	tagMain           = "main"
 	tagUDPServer      = "udp_server"
 	tagTCPServer      = "tcp_server"
+	// The domestic-only listeners. They are separate tags rather than one more
+	// entry on the main servers because they serve a different entry: a query
+	// that arrives here has already chosen the domestic branch, so it skips the
+	// China-list dispatch rather than being compared against it.
+	tagUDPDomestic = "domestic_udp_server"
+	tagTCPDomestic = "domestic_tcp_server"
 )
 
 // The bounds and addresses this document renders rather than inherits. They are
@@ -166,6 +172,11 @@ type Paths struct {
 	// Listen is the address both servers bind, as host:port. The production value
 	// is the loopback the system's own stub resolver points at.
 	Listen string
+	// DomesticListen is the address the domestic-only servers bind, as host:port.
+	// The production value is the fixed loopback 127.0.0.1:15352; an empty value
+	// renders no domestic listener, which is the seam a test harness uses so it
+	// does not bind a port it never named.
+	DomesticListen string
 	// DHCPUpstreamPort is the port a published DHCP DNS address is dialled on.
 	// A published state carries bare addresses, so the port is a property of this
 	// configuration rather than of the state. Zero means the port a DHCP DNS
@@ -202,6 +213,7 @@ func ProductionPaths() Paths {
 		// here would be the second copy that derivation exists to remove.
 		ForeignListener:  "",
 		Listen:           "127.0.0.1:53",
+		DomesticListen:   defaultDomesticListenAddress,
 		DHCPUpstreamPort: 53,
 	}
 }
@@ -246,6 +258,25 @@ const apiListenAddress = "127.0.0.1:15354"
 
 // APIListenAddress is the loopback address the routing document's api block binds.
 func APIListenAddress() string { return apiListenAddress }
+
+// defaultDomesticListenAddress is the fixed address that means "resolve this on
+// the domestic branch". It is the counterpart of the packaged DNSCrypt listener
+// on 127.0.0.1:15353: a client that wants the foreign resolver can dial 15353
+// directly, and a client or a diagnostic that wants the DNS servers this
+// machine's DHCP lease named can dial 15352 without knowing them.
+//
+// It is a constant rather than a policy field for the same reason
+// apiListenAddress is: there is one address, it belongs to this machine, and a
+// second one would be a second thing to bind. ProductionPaths names it, so the
+// shipped document carries it; a Paths value that names none renders no domestic
+// listener at all, which is what keeps a test harness from binding a port it did
+// not ask for.
+const defaultDomesticListenAddress = "127.0.0.1:15352"
+
+// DomesticListenAddress is the fixed loopback address the domestic-only listener
+// binds. It is exported so documentation, tests and any future diagnostic ask
+// the renderer's own value rather than spelling a second copy of it.
+func DomesticListenAddress() string { return defaultDomesticListenAddress }
 
 type logArgs struct {
 	Level string `yaml:"level"`
@@ -566,7 +597,7 @@ func foreignPathRules(policy config.Policy) []rule {
 // foreign_path sits here rather than beside the plugins it names because it is the
 // thing that names them, and a sequence may only name a tag defined above it.
 func afterForeignBranch(policy config.Policy, paths resolvedPaths) []pluginArgs {
-	return []pluginArgs{
+	plugins := []pluginArgs{
 		{
 			// The domestic branch. The forwarder is the only executable: a
 			// China name can only be answered by the DHCP-configured
@@ -622,6 +653,30 @@ func afterForeignBranch(policy config.Policy, paths resolvedPaths) []pluginArgs 
 			Args: serverArgs{Entry: tagMain, Listen: paths.Listen},
 		},
 	}
+	// The domestic-only entry point. It enters cn_path directly rather than
+	// main, because a client that dialled this address has already chosen the
+	// domestic branch: the China list is not consulted, and a name outside it
+	// still goes to the resolvers the DHCP lease named. Entering main here
+	// would make the address mean "the normal split again", which is what the
+	// main listener on 53 already does.
+	//
+	// Rendered only when a path names an address, so a harness that binds its
+	// own ports does not find a listener on a port it never asked for.
+	if paths.DomesticListen != "" {
+		plugins = append(plugins,
+			pluginArgs{
+				Tag:  tagUDPDomestic,
+				Type: "udp_server",
+				Args: serverArgs{Entry: tagCNPath, Listen: paths.DomesticListen},
+			},
+			pluginArgs{
+				Tag:  tagTCPDomestic,
+				Type: "tcp_server",
+				Args: serverArgs{Entry: tagCNPath, Listen: paths.DomesticListen},
+			},
+		)
+	}
+	return plugins
 }
 
 // marshal encodes the document. The indent is set so the file reads like the
@@ -693,6 +748,7 @@ type resolvedPaths struct {
 	DHCPState          string
 	ForeignListener    string
 	Listen             string
+	DomesticListen     string
 	DHCPUpstreamPort   int
 
 	// echUpstream is the ONE address the ECH key is fetched through. It is derived
@@ -741,6 +797,11 @@ func resolve(policy config.Policy, paths Paths) (resolvedPaths, error) {
 	resolved.CloudflarePrefixes = cleanPath(paths.CloudflarePrefixes)
 	resolved.DHCPState = cleanPath(paths.DHCPState)
 	resolved.Listen = strings.TrimSpace(paths.Listen)
+	// The domestic listener is optional. An empty value means the caller wants no
+	// domestic-only entry point at all, which is what a test harness that binds
+	// its own ports relies on; the shipped document names it through
+	// ProductionPaths.
+	resolved.DomesticListen = strings.TrimSpace(paths.DomesticListen)
 
 	// A path that is resolved against a working directory is a path that means
 	// something different under systemd, under a shell and under a test. The
@@ -861,6 +922,44 @@ func resolve(policy config.Policy, paths Paths) (resolvedPaths, error) {
 			"mosdnsconfig: the listen address %s is the foreign listener %s: the router would bind the port its own foreign branch forwards to",
 			listen, foreign,
 		)
+	}
+
+	// The domestic-only listener, when one is named, is one more socket this
+	// document binds. It is checked with the same rule as the main listener --
+	// a real address and a real port -- and refused when it would be the same
+	// socket as another listener, because two servers on one address is a
+	// router that fails to start rather than one that answers from the wrong
+	// branch.
+	if resolved.DomesticListen != "" {
+		domestic, err := checkDomesticListen(resolved.DomesticListen)
+		if err != nil {
+			return resolvedPaths{}, err
+		}
+		if domestic == listen {
+			return resolvedPaths{}, fmt.Errorf(
+				"mosdnsconfig: the domestic listen address %s is the main listen address: the router would bind one socket for two entry points",
+				domestic,
+			)
+		}
+		if domestic == foreign {
+			return resolvedPaths{}, fmt.Errorf(
+				"mosdnsconfig: the domestic listen address %s is the foreign listener %s: the router would bind the port its own foreign branch forwards to",
+				domestic, foreign,
+			)
+		}
+		// apiListenAddress is a constant this package controls, so a parse
+		// failure here is a defect in the constant rather than an operator's
+		// mistake; it is still refused rather than ignored.
+		api, err := checkListen(apiListenAddress)
+		if err != nil {
+			return resolvedPaths{}, fmt.Errorf("mosdnsconfig: the package's own api address %q is unusable: %w", apiListenAddress, err)
+		}
+		if domestic == api {
+			return resolvedPaths{}, fmt.Errorf(
+				"mosdnsconfig: the domestic listen address %s is the api listener: two servers cannot bind one socket",
+				domestic,
+			)
+		}
 	}
 
 	port, err := checkDHCPUpstreamPort(paths.DHCPUpstreamPort)
@@ -1000,12 +1099,24 @@ func under(path, root string) bool {
 // cannot answer on the transport a client happened to use. The parsed address is
 // returned so it can be compared with the foreign listener's.
 func checkListen(value string) (netip.AddrPort, error) {
+	return checkListenNamed(value, "listen address")
+}
+
+// checkDomesticListen is checkListen for the domestic-only entry point. It is a
+// separate name so a refusal says which listener was wrong; the rule is the
+// same one, because a listener that is only half an address cannot answer on
+// the transport a client happened to use.
+func checkDomesticListen(value string) (netip.AddrPort, error) {
+	return checkListenNamed(value, "domestic listen address")
+}
+
+func checkListenNamed(value, name string) (netip.AddrPort, error) {
 	address, err := netip.ParseAddrPort(value)
 	if err != nil {
-		return netip.AddrPort{}, fmt.Errorf("mosdnsconfig: the listen address %q must be an IP address and a port: %w", value, err)
+		return netip.AddrPort{}, fmt.Errorf("mosdnsconfig: the %s %q must be an IP address and a port: %w", name, value, err)
 	}
 	if address.Port() == 0 {
-		return netip.AddrPort{}, fmt.Errorf("mosdnsconfig: the listen address %q names no port, so nothing would answer on a known one", value)
+		return netip.AddrPort{}, fmt.Errorf("mosdnsconfig: the %s %q names no port, so nothing would answer on a known one", name, value)
 	}
 	return address, nil
 }

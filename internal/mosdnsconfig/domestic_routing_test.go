@@ -180,6 +180,66 @@ func TestAChinaSetNameReachesTheUpstreamTheBridgePublished(t *testing.T) {
 	_ = instance
 }
 
+// TestTheDomesticFixedAddressSendsEveryNameToTheDomesticBranch is the reason the
+// address exists. A client that asks 127.0.0.1:15352 has already chosen the
+// domestic branch, so even a name the China list does NOT match must reach the
+// DHCP-published resolvers: the address means "resolve this where the machine's
+// network resolves it", not "run the split again".
+//
+// The control is the main listener's own behaviour: the same foreign name asked
+// there goes to the foreign resolver. A document that wired the domestic
+// listener to `main` by mistake would pass the first assertion and fail this
+// one, and a document that wired it to `foreign_path` would fail both.
+func TestTheDomesticFixedAddressSendsEveryNameToTheDomesticBranch(t *testing.T) {
+	address := routableAddress(t)
+	port := freeRoutablePort(t, address)
+
+	domestic, err := testdns.StartOn(net.JoinHostPort(address, port), func(_ context.Context, request *dns.Msg) *dns.Msg {
+		response := new(dns.Msg)
+		response.SetReply(request)
+		response.Answer = append(response.Answer, &dns.A{
+			Hdr: dns.RR_Header{Name: request.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300},
+			A:   net.IPv4(198, 51, 100, 7).To4(),
+		})
+		return response
+	})
+	if err != nil {
+		t.Fatalf("start the domestic upstream: %v", err)
+	}
+	t.Cleanup(func() { _ = domestic.Close() })
+
+	foreign := startForeignMock(t)
+	paths, listenAddress := temporaryPaths(t, "tcp://"+foreign.Address())
+	paths.DomesticListen = net.JoinHostPort("127.0.0.1", freeLoopbackPort(t))
+	paths.DHCPUpstreamPort = mustPort(t, port)
+	if err := os.WriteFile(paths.DHCPState, stateDocument(t, 1, address, time.Unix(1750000000, 0).UTC()), 0o600); err != nil {
+		t.Fatalf("write the state document: %v", err)
+	}
+	loadMosdns(t, decodeMosdnsConfig(t, mustRender(t, paths)))
+
+	domesticAnswer := ask(t, paths.DomesticListen, foreignDomain)
+	if got := addressesIn(t, domesticAnswer); !equalStrings(got, []string{"198.51.100.7"}) {
+		t.Fatalf("a FOREIGN name asked at the domestic fixed address came back as %v (rcode %s), "+
+			"want the domestic upstream's address 198.51.100.7: the fixed address means the "+
+			"domestic branch, not the split", got, dns.RcodeToString[domesticAnswer.Rcode])
+	}
+	if got := domestic.Count("", foreignDomain); got != 1 {
+		t.Errorf("the domestic upstream received %d queries for %s, want 1", got, foreignDomain)
+	}
+	if got := foreign.Count("", foreignDomain); got != 0 {
+		t.Errorf("the foreign resolver received %d queries for %s, want none: a query at the "+
+			"domestic address must not cross into the network the domestic branch exists to use", got, foreignDomain)
+	}
+
+	// The control: the same name at the main listener still takes the split,
+	// which for this name is the foreign branch.
+	mainAnswer := ask(t, listenAddress, foreignDomain)
+	if got := foreign.Count("", foreignDomain); got != 1 {
+		t.Errorf("the foreign resolver received %d queries for %s at the main listener, want 1", got, foreignDomain)
+	}
+	_ = mainAnswer
+}
+
 // publishGeneration writes one published state document the way the bridge
 // writes it: a temporary file in the state file's own directory, then a rename
 // over the target.

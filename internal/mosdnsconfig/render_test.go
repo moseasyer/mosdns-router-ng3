@@ -49,6 +49,12 @@ const (
 	// answered by the system resolver this router exists to keep out of the way.
 	productionForeignListener = "tcp://127.0.0.1:15353"
 	productionListen          = "127.0.0.1:53"
+	// productionDomesticListen is the fixed address that means "ask the domestic
+	// branch". It is not the main listener: a client that wants the normal
+	// split of a query uses 127.0.0.1:53, and a client that wants a name
+	// resolved by the DHCP-published domestic resolvers, whatever the China
+	// list says, uses this one.
+	productionDomesticListen = "127.0.0.1:15352"
 
 	// The two names a routing test uses, one from each branch of the committed
 	// China list. They are fully qualified, because that is the form a name has
@@ -230,6 +236,8 @@ func TestRenderedRoutingNamesEachPluginExactlyOnceInLoadOrder(t *testing.T) {
 		{"main", "sequence"},
 		{"udp_server", "udp_server"},
 		{"tcp_server", "tcp_server"},
+		{"domestic_udp_server", "udp_server"},
+		{"domestic_tcp_server", "tcp_server"},
 	}
 	var wantTags []string
 	for _, plugin := range want {
@@ -721,7 +729,7 @@ func containsAddr(forward renderedForward, addr string) bool {
 	return false
 }
 
-// TestBothServersListenOnTheSameLoopbackAddressForMain covers the only two
+// TestBothServersListenOnTheSameLoopbackAddressForMain covers the two main
 // listeners the router opens. Both have to serve the main entry, or half the
 // transports would answer from somewhere else, and the address is the loopback
 // the system's own stub resolver points at.
@@ -739,6 +747,52 @@ func TestBothServersListenOnTheSameLoopbackAddressForMain(t *testing.T) {
 		}
 		if server.Listen != productionListen {
 			t.Errorf("%s listens on %q, want %q", tag, server.Listen, productionListen)
+		}
+	}
+}
+
+// TestTheDomesticServersListenOnTheFixedAddress covers the address that means
+// "resolve this domestically": the same two transports as the main listener, on
+// 127.0.0.1:15352, entering cn_path directly.
+//
+// Entering cn_path directly is the whole of the routing decision. A client that
+// sends a name here has already asked for the domestic branch, so the China list
+// is not consulted -- a name outside it must still go to the DHCP-published
+// resolvers, not to the foreign resolver. The main listener keeps the split for
+// every other client.
+func TestTheDomesticServersListenOnTheFixedAddress(t *testing.T) {
+	document, err := Render(config.Defaults(), ProductionPaths())
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	parsed := decodeRendered(t, document)
+
+	for _, tag := range []string{"domestic_udp_server", "domestic_tcp_server"} {
+		server := argsOf[renderedServer](t, parsed.entry(t, tag))
+		if server.Entry != "cn_path" {
+			t.Errorf("%s serves %q, want the domestic sequence cn_path", tag, server.Entry)
+		}
+		if server.Listen != productionDomesticListen {
+			t.Errorf("%s listens on %q, want the fixed domestic address %q", tag, server.Listen, productionDomesticListen)
+		}
+	}
+}
+
+// TestADocumentWithNoDomesticAddressOpensNoDomesticListener covers the opt-in
+// edge of the field. ProductionPaths names the address, so the shipped document
+// has it; a caller that names none -- a test harness, or a caller that predates
+// the address -- gets the document it asked for rather than a listener on a port
+// it never named.
+func TestADocumentWithNoDomesticAddressOpensNoDomesticListener(t *testing.T) {
+	paths := ProductionPaths()
+	paths.DomesticListen = ""
+	parsed := decodeRendered(t, mustRender(t, paths))
+
+	for _, tag := range []string{"domestic_udp_server", "domestic_tcp_server"} {
+		for _, plugin := range parsed.Plugins {
+			if plugin.Tag == tag {
+				t.Errorf("a path set with no domestic address rendered %s, which would bind a port nobody named", tag)
+			}
 		}
 	}
 }
@@ -934,6 +988,26 @@ func TestRenderRefusesListenersThatWouldCollide(t *testing.T) {
 			withListen(withForeignListener(ProductionPaths(), "tcp://127.0.0.2:15353"), "127.0.0.1:15353"),
 			"",
 		},
+		"the domestic listener is the main listener": {
+			withDomesticListen(ProductionPaths(), "127.0.0.1:53"),
+			"127.0.0.1:53",
+		},
+		"the domestic listener is the foreign listener": {
+			withDomesticListen(withForeignListener(ProductionPaths(), "tcp://127.0.0.1:15353"), "127.0.0.1:15353"),
+			"127.0.0.1:15353",
+		},
+		"the domestic listener is the API listener": {
+			withDomesticListen(ProductionPaths(), "127.0.0.1:15354"),
+			"127.0.0.1:15354",
+		},
+		"the domestic listener has no port": {
+			withDomesticListen(ProductionPaths(), "127.0.0.1"),
+			"127.0.0.1",
+		},
+		"the domestic listener is on port zero": {
+			withDomesticListen(ProductionPaths(), "127.0.0.1:0"),
+			"127.0.0.1:0",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			document, err := Render(config.Defaults(), testCase.paths)
@@ -981,6 +1055,7 @@ func TestRenderIsAStableFunctionOfItsInputs(t *testing.T) {
 		"the listen address":   withListen(ProductionPaths(), "127.0.0.1:5353"),
 		"the policy path":      withPolicy(ProductionPaths(), "/etc/mosdns/other-policy.yaml"),
 		"the foreign listener": withForeignListener(ProductionPaths(), "tcp://127.0.0.1:25353"),
+		"the domestic listener": withDomesticListen(ProductionPaths(), "127.0.0.1:15355"),
 		"the selector path":    withSelector(ProductionPaths(), "/var/lib/mosdns/runtime/other.json"),
 		"the force-ECH list":   withForceECH(ProductionPaths(), "/etc/mosdns/other-domains.txt"),
 		"the ECH state path":   withECHState(ProductionPaths(), "/var/lib/mosdns/runtime/other-ech.json"),
@@ -1598,6 +1673,11 @@ func withForeignListener(paths Paths, value string) Paths {
 	return paths
 }
 
+func withDomesticListen(paths Paths, value string) Paths {
+	paths.DomesticListen = value
+	return paths
+}
+
 func withListen(paths Paths, value string) Paths {
 	paths.Listen = value
 	return paths
@@ -1801,7 +1881,7 @@ func TestTheAPIListenerIsLoopbackAndPresent(t *testing.T) {
 func TestTheAPIListenerCollidesWithNothingTheDocumentBinds(t *testing.T) {
 	document := mustRenderPolicy(t, config.Defaults())
 	parsed := decodeRendered(t, document)
-	for _, tag := range []string{tagUDPServer, tagTCPServer} {
+	for _, tag := range []string{tagUDPServer, tagTCPServer, tagUDPDomestic, tagTCPDomestic} {
 		entry := parsed.entry(t, tag)
 		var server renderedServer
 		if err := entry.Args.Decode(&server); err != nil {

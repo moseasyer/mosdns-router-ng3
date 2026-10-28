@@ -91,5 +91,15 @@ plugins:
     args:
       entry: main
       listen: 127.0.0.1:53
+  - tag: domestic_udp_server
+    type: udp_server
+    args:
+      entry: cn_path
+      listen: 127.0.0.1:15352
+  - tag: domestic_tcp_server
+    type: tcp_server
+    args:
+      entry: cn_path
+      listen: 127.0.0.1:15352
 api:
   http: 127.0.0.1:15354
