@@ -759,8 +759,8 @@ func TestHTTPSRefusesAProfileItCannotHoldTo(t *testing.T) {
 	// so a run cannot be pointed at a URL that would prove nothing about the
 	// hostname the state file will publish.
 	for name, mutate := range map[string]func(*candidate.ProbeProfile){
-		"no expected status": func(profile *candidate.ProbeProfile) {
-			profile.ExpectedStatus = nil
+		"a body rule that is empty": func(profile *candidate.ProbeProfile) {
+			profile.BodyMustNotContain = []string{""}
 		},
 		"a url for another host": func(profile *candidate.ProbeProfile) {
 			profile.URL = "https://" + otherHostname + "/identity"
@@ -1038,6 +1038,104 @@ func TestHTTPSNeverReadsMoreThanTheIdentityCapAllows(t *testing.T) {
 	metrics, err = measure.HTTPS(t.Context(), identityCandidate(profileHostname), profile)
 	if err == nil {
 		t.Fatalf("a profile naming a body over the cap was accepted: %+v", metrics)
+	}
+	if metrics.BodyBytes != DefaultMaxIdentityBodyBytes+1 {
+		t.Errorf("BodyBytes = %d for a body one byte over the cap, want %d", metrics.BodyBytes, DefaultMaxIdentityBodyBytes+1)
+	}
+}
+
+// traceBody is what a Cloudflare edge answers on /cdn-cgi/trace: a short text
+// document with no error marker. The exact fields are not the claim; the absence
+// of the marker is.
+const traceBody = "fl=1f2a3b\nh=" + profileHostname + "\nip=203.0.113.9\nts=1700000000.000\nvisit_scheme=https\n"
+
+// traceProfile is the body-only identity profile this release proves a global
+// address with: the trace URL, no status claim, and the marker a body must not
+// contain. It names no digest because the edge is free to vary the trace fields.
+func traceProfile(rules ...string) candidate.ProbeProfile {
+	return candidate.ProbeProfile{
+		Hostname:           profileHostname,
+		URL:                "https://" + profileHostname + "/cdn-cgi/trace",
+		Method:             http.MethodGet,
+		Port:               profilePort,
+		BodyMustNotContain: rules,
+	}
+}
+
+func TestHTTPSAcceptsACleanTraceBodyWhenTheProfileNamesNoStatus(t *testing.T) {
+	// A 403 is not a status the profile claims, and it is still the hostname
+	// answering: the body says what the edge served, and the body is the whole
+	// claim. A status check here would refuse an edge that answered correctly
+	// with a status this project never asked it to choose.
+	authority := newTestAuthority(t)
+	server, requests := mustIdentityServer(t, authority, profileHostname, func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusForbidden)
+		_, _ = writer.Write([]byte(traceBody))
+	})
+	measure, _ := mustProberFor(t, authority, server)
+	profile := traceProfile("error")
+
+	metrics, err := measure.HTTPS(t.Context(), identityCandidate(profileHostname), profile)
+	if err != nil {
+		t.Fatalf("a clean trace body with no status claim was refused: %v", err)
+	}
+	if metrics.BodyBytes != int64(len(traceBody)) {
+		t.Errorf("BodyBytes = %d, want the %d trace bytes the rule had to read", metrics.BodyBytes, len(traceBody))
+	}
+	if got := requests.last(t).path; got != "/cdn-cgi/trace" {
+		t.Errorf("path = %q, want /cdn-cgi/trace", got)
+	}
+}
+
+func TestHTTPSAcceptsACleanTraceBodyUnderAServerError(t *testing.T) {
+	// The same claim under a 500: the status is not consulted when the profile
+	// names none, so the only question is whether the body carries the marker.
+	authority := newTestAuthority(t)
+	server, _ := mustIdentityServer(t, authority, profileHostname, func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusInternalServerError)
+		_, _ = writer.Write([]byte(traceBody))
+	})
+	measure, _ := mustProberFor(t, authority, server)
+
+	if _, err := measure.HTTPS(t.Context(), identityCandidate(profileHostname), traceProfile("error")); err != nil {
+		t.Fatalf("a clean trace body under a 500 was refused: %v", err)
+	}
+}
+
+func TestHTTPSRefusesATraceBodyThatCarriesTheMarker(t *testing.T) {
+	// The rule is grep-like: a case-insensitive substring anywhere in the raw
+	// body. Error, ERROR and error are one marker in three spellings, and terror
+	// contains it, so an edge that answered with an error page is refused however
+	// it capitalised the word.
+	for _, marker := range []string{"Error", "ERROR", "error", "terror"} {
+		t.Run(marker, func(t *testing.T) {
+			body := "fl=1f2a3b\nh=" + profileHostname + "\n" + marker + "=1\n"
+			authority := newTestAuthority(t)
+			server, _ := mustIdentityServer(t, authority, profileHostname, payloadHandler(body))
+			measure, _ := mustProberFor(t, authority, server)
+
+			metrics, err := measure.HTTPS(t.Context(), identityCandidate(profileHostname), traceProfile("error"))
+			if err == nil {
+				t.Fatalf("a trace body carrying %q was accepted: %+v", marker, metrics)
+			}
+			if metrics.BodyBytes != int64(len(body)) {
+				t.Errorf("BodyBytes = %d after refusing %q, want the %d bytes it read", metrics.BodyBytes, marker, len(body))
+			}
+		})
+	}
+}
+
+func TestHTTPSRefusesATraceBodyLargerThanTheIdentityProbeReads(t *testing.T) {
+	// A body rule is read through the same bound as a digest: the cap is what
+	// keeps the one uncharged egress finite, and the refusal reports the cap plus
+	// the byte that proved it was exceeded.
+	authority := newTestAuthority(t)
+	server, _ := mustIdentityServer(t, authority, profileHostname, payloadHandler(strings.Repeat("d", DefaultMaxIdentityBodyBytes+1)))
+	measure, _ := mustProberFor(t, authority, server)
+
+	metrics, err := measure.HTTPS(t.Context(), identityCandidate(profileHostname), traceProfile("error"))
+	if err == nil {
+		t.Fatalf("a trace body over the identity cap was accepted: %+v", metrics)
 	}
 	if metrics.BodyBytes != DefaultMaxIdentityBodyBytes+1 {
 		t.Errorf("BodyBytes = %d for a body one byte over the cap, want %d", metrics.BodyBytes, DefaultMaxIdentityBodyBytes+1)

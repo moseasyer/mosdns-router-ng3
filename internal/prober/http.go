@@ -1,6 +1,7 @@
 package prober
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -26,8 +27,8 @@ import (
 // that hostname and no other; the connection is made to the candidate's address
 // and never to a name; the certificate is verified for the profile's hostname
 // against real trust anchors; and only then is the response read, and read
-// against the profile's status, headers, and digest. A candidate that cannot
-// walk all of it is not slower than the others, it is not eligible.
+// against the profile's status, headers, digest, and body markers. A candidate
+// that cannot walk all of it is not slower than the others, it is not eligible.
 
 const (
 	// DefaultTLSHandshakeTimeout bounds one TLS handshake, on its own, before a
@@ -45,7 +46,8 @@ const (
 	DefaultProbeTimeout = 10 * time.Second
 
 	// DefaultMaxIdentityBodyBytes bounds the body the identity probe reads for
-	// its digest, and it is the bound on this package's one uncharged egress.
+	// its digest or its markers, and it is the bound on this package's one
+	// uncharged egress.
 	//
 	// Identity probing is deliberately outside the daily budget, so that the
 	// budget cannot be spent on the very checks that decide what may be measured:
@@ -151,9 +153,11 @@ func checkIdentityRequest(subject candidate.Candidate, profile candidate.ProbePr
 
 // checkProfileResponse holds a response to what the profile says a served
 // response looks like: a status it expects, and every header it requires, by
-// value.
+// value. A profile that lists no status makes no claim about it, so only its
+// headers are checked; that is how the trace profile is held to the body it reads
+// rather than to a status the edge chooses.
 func checkProfileResponse(profile candidate.ProbeProfile, response *http.Response) error {
-	if !slices.Contains(profile.ExpectedStatus, response.StatusCode) {
+	if len(profile.ExpectedStatus) > 0 && !slices.Contains(profile.ExpectedStatus, response.StatusCode) {
 		return fmt.Errorf("status %d is not one the profile for %s expects (%s)", response.StatusCode, profile.Hostname, joinStatuses(profile.ExpectedStatus))
 	}
 	for name, value := range profile.RequiredHeader {
@@ -166,16 +170,21 @@ func checkProfileResponse(profile candidate.ProbeProfile, response *http.Respons
 	return nil
 }
 
-// checkProfileBody holds the body to the profile's digest, and bounds how much of
-// it is read to do so. It returns how many bytes it read on every path, including
-// the refusing ones, because those bytes are the caller's uncharged egress and
-// the caller is the only thing that can account for them.
+// checkProfileBody holds the body to the profile's digest and to the markers it
+// must not carry, and bounds how much of it is read to do so. It returns how many
+// bytes it read on every path, including the refusing ones, because those bytes
+// are the caller's uncharged egress and the caller is the only thing that can
+// account for them.
 //
-// A profile with no digest is making no claim about the body, and it is read no
-// further than its headers: reading what this probe has no claim about would be a
-// transfer it cannot account for and does not need to make.
+// A profile that names neither a digest nor a marker is making no claim about the
+// body, and it is read no further than its headers: reading what this probe has no
+// claim about would be a transfer it cannot account for and does not need to make.
+// A profile that names a marker is read under the same cap as one that names a
+// digest, because both are the one uncharged egress this probe makes. The marker
+// search is grep-like: a case-insensitive substring of the raw body, so "error",
+// "Error" and "terror" are all the marker "error".
 func checkProfileBody(profile candidate.ProbeProfile, response *http.Response, maximum int64) (int64, error) {
-	if profile.BodySHA256 == "" {
+	if profile.BodySHA256 == "" && len(profile.BodyMustNotContain) == 0 {
 		return 0, nil
 	}
 	// One byte past the cap is how the probe learns that a body is too long to be
@@ -188,9 +197,17 @@ func checkProfileBody(profile candidate.ProbeProfile, response *http.Response, m
 	if int64(len(body)) > maximum {
 		return int64(len(body)), fmt.Errorf("the response for %s is larger than the %d bytes an identity probe reads", profile.Hostname, maximum)
 	}
-	digest := sha256.Sum256(body)
-	if got := hex.EncodeToString(digest[:]); got != profile.BodySHA256 {
-		return int64(len(body)), fmt.Errorf("the body of the response for %s hashes to %s, want the %s the profile names", profile.Hostname, got, profile.BodySHA256)
+	if profile.BodySHA256 != "" {
+		digest := sha256.Sum256(body)
+		if got := hex.EncodeToString(digest[:]); got != profile.BodySHA256 {
+			return int64(len(body)), fmt.Errorf("the body of the response for %s hashes to %s, want the %s the profile names", profile.Hostname, got, profile.BodySHA256)
+		}
+	}
+	lowered := bytes.ToLower(body)
+	for _, rule := range profile.BodyMustNotContain {
+		if bytes.Contains(lowered, []byte(strings.ToLower(rule))) {
+			return int64(len(body)), fmt.Errorf("the body of the response for %s contains %q, which the profile refuses", profile.Hostname, rule)
+		}
 	}
 	return int64(len(body)), nil
 }

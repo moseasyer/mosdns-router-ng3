@@ -347,16 +347,18 @@ const (
 )
 
 // identityPort and identityPath are what a global Cloudflare identity profile asks
-// for: the HTTPS port every CDN serves on, and the root of the hostname.
+// for: the HTTPS port every CDN serves on, and the trace document Cloudflare
+// answers for a hostname it serves.
 //
-// The expected status is 200 and no body digest is named, which is the whole of
-// what can be claimed about a hostname this project did not choose: a chain
-// verified for the name, the name in SNI and Host, and a 200 from it. A domain that
-// answers something else is a domain to take out of the list rather than a reason
-// to weaken the check, and the profile is held to that rule before it is used.
+// The profile names no status and one body rule, which is the whole of what can be
+// claimed about a hostname this project did not choose: a chain verified for the
+// name, the name in SNI and Host, and a trace body that does not carry "error". The
+// status is deliberately not part of the claim - an edge that answers 403 with a
+// clean trace body is still serving the hostname, and an edge that answers 200 with
+// an error page is not - and the body is read under the identity probe's own cap.
 const (
 	identityPort = 443
-	identityPath = "/"
+	identityPath = "/cdn-cgi/trace"
 )
 
 // cdnOptions is the parsed command line of test, apply, pin and unpin. They share
@@ -663,6 +665,11 @@ func readDomainList(path string) ([]string, error) {
 // that cannot be a profile is a refusal here rather than a proof that would fail
 // later against the network.
 //
+// The profile is body-only and status-free: it asks for the hostname's trace
+// document and refuses a body carrying "error". It names no status because the
+// edge chooses the status and the trace body is what says the hostname answered;
+// it names no digest because the trace fields vary by edge.
+//
 // Two names that differ only in case are one profile, because DNS names are case
 // insensitive and the profile is keyed by the name: two would be the same proof run
 // twice, and the final gate runs under the control lock.
@@ -676,11 +683,11 @@ func identityProfiles(domains []string) ([]candidate.ProbeProfile, error) {
 		}
 		seen[name] = true
 		profile := candidate.ProbeProfile{
-			Hostname:       name,
-			URL:            "https://" + name + identityPath,
-			Method:         http.MethodGet,
-			Port:           identityPort,
-			ExpectedStatus: []int{http.StatusOK},
+			Hostname:           name,
+			URL:                "https://" + name + identityPath,
+			Method:             http.MethodGet,
+			Port:               identityPort,
+			BodyMustNotContain: []string{"error"},
 		}
 		if err := (candidate.CloudFrontProfile{Profile: profile}).Validate(); err != nil {
 			return nil, fmt.Errorf("the identity domain %q is not usable: %w", domain, err)
