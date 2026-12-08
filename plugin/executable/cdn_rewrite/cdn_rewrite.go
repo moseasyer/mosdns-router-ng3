@@ -810,25 +810,20 @@ func terminalOf(response *dns.Msg) string {
 // on that list then gets an ordinary answer from the ordinary path, which is what
 // a policy with ECH disabled is describing.
 //
-// The two forms of a name are folded together here rather than compared as they
-// arrive, and the fold is why a match is not a plain string equality: a query
-// carries its name fully qualified and in whatever case the client typed, while
-// the list is a document a person edits whose entries carry no trailing dot --
-// the watcher refuses one, because a name written with a dot is a configuration
-// mistake rather than a name. An entry is therefore compared with the query's
-// name without its dot, case insensitively, which is the one comparison for which
-// both spellings are the name they mean.
+// The entries are matched by statewatch.MatchesDomain, the same matcher the
+// command-line tool reads the list with, so the rewriter cannot disagree with the
+// tool about what the operator wrote. An exact entry matches the query's name and
+// never a name below it; a subdomain pattern matches every name below its base and
+// never the base itself. A query carries its name fully qualified and in whatever
+// case the client typed, while the list is a document a person edits whose entries
+// carry no trailing dot -- the watcher refuses one, because a name written with a
+// dot is a configuration mistake rather than a name -- so the dot is removed here
+// and the matcher folds the case.
 func (p *Plugin) forcesECH(canonical string) bool {
 	if !p.policy.ECH.Enabled {
 		return false
 	}
-	bare := strings.TrimSuffix(canonical, ".")
-	for _, forced := range p.force.Snapshot() {
-		if strings.EqualFold(forced, bare) {
-			return true
-		}
-	}
-	return false
+	return statewatch.MatchesDomain(p.force.Snapshot(), strings.TrimSuffix(canonical, "."))
 }
 
 // Close stops the three watchers and releases the ECH client. It is idempotent

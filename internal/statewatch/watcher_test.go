@@ -1612,6 +1612,47 @@ func TestTextWatcherAcceptsAListOfOnlyComments(t *testing.T) {
 	assertList(t, watcher.Snapshot(), []string{})
 }
 
+// TestTextWatcherAcceptsWildcardsAndMatchesOnlySubdomains: a pattern is how the
+// operator forces ECH for every name below a base they know is censored without
+// writing out names they do not know. Both spellings of a pattern mean the same
+// thing, and a pattern never matches the base itself -- the base is not below
+// itself -- which is why an operator who wants both writes the exact entry too.
+func TestTextWatcherAcceptsWildcardsAndMatchesOnlySubdomains(t *testing.T) {
+	path := statePath(t, "force-ech-domains.txt")
+	replaceFile(t, path, []byte("exact.example.net\n*.example.com\n.example.org\n"))
+	watcher := watchText(t, path, nil, Options{PollInterval: fastPoll})
+	if err := watcher.ReloadNow(); err != nil {
+		t.Fatalf("a wildcard list was refused: %v", err)
+	}
+	if !MatchesDomain(watcher.Snapshot(), "a.example.com.") {
+		t.Error("a subdomain was not matched by *.example.com")
+	}
+	if !MatchesDomain(watcher.Snapshot(), "a.b.example.com") {
+		t.Error("a deeper subdomain was not matched by *.example.com")
+	}
+	if MatchesDomain(watcher.Snapshot(), "example.com") {
+		t.Error("*.example.com matched its apex")
+	}
+	if MatchesDomain(watcher.Snapshot(), "notexample.com") {
+		t.Error("*.example.com matched a name that only ends in example.com")
+	}
+	if MatchesDomain(watcher.Snapshot(), "evil-example.com") {
+		t.Error("*.example.com matched a sibling name")
+	}
+	if !MatchesDomain(watcher.Snapshot(), "a.example.org") {
+		t.Error(".example.org did not match a subdomain")
+	}
+	if MatchesDomain(watcher.Snapshot(), "example.org") {
+		t.Error(".example.org matched its apex")
+	}
+	if !MatchesDomain(watcher.Snapshot(), "EXACT.EXAMPLE.NET") {
+		t.Error("an exact entry stopped matching case-insensitively")
+	}
+	if MatchesDomain(watcher.Snapshot(), "sub.exact.example.net") {
+		t.Error("an exact entry matched a subdomain")
+	}
+}
+
 // TestTextWatcherRefusesAWholeListWithOneBadLineAndKeepsTheLastValidOne is the
 // case the whole-file validation exists for. One line of prose left in the
 // middle of a thousand-domain list would either force ECH for a name that
@@ -1650,7 +1691,14 @@ func TestTextWatcherRefusesWhatIsNotADomain(t *testing.T) {
 		{name: "leading dash", list: "-example.com\n", line: 1, text: "-example.com"},
 		{name: "trailing dash", list: "example-.com\n", line: 1, text: "example-.com"},
 		{name: "space inside", list: "example .com\n", line: 1, text: "example .com"},
-		{name: "wildcard", list: "*.example.com\n", line: 1, text: "*.example.com"},
+		{name: "wildcard with no base", list: "*\n", line: 1, text: "*"},
+		{name: "wildcard base with one label", list: "*.com\n", line: 1, text: "*.com"},
+		{name: "wildcard base with a trailing dot", list: "*.example.com.\n", line: 1, text: "*.example.com."},
+		{name: "nested wildcard", list: "*.*.example.com\n", line: 1, text: "*.*.example.com"},
+		{name: "wildcard over an address", list: "*.1.2.3.4\n", line: 1, text: "*.1.2.3.4"},
+		{name: "wildcard with no separating dot", list: "*example.com\n", line: 1, text: "*example.com"},
+		{name: "dot only", list: ".\n", line: 1, text: "."},
+		{name: "dot with one label", list: ".com\n", line: 1, text: ".com"},
 		{name: "ip literal", list: "1.2.3.4\n", line: 1, text: "1.2.3.4"},
 		{name: "bare word", list: "example\n", line: 1, text: "example"},
 		{name: "long label", list: longLabel + "\n", line: 1, text: longLabel},
@@ -1683,6 +1731,49 @@ func TestTextWatcherRefusesWhatIsNotADomain(t *testing.T) {
 				t.Fatalf("the refusal for %q says which line it is and not what is wrong with it", testCase.text)
 			}
 			assertList(t, watcher.Snapshot(), []string{"configured.example"})
+		})
+	}
+}
+
+// TestTextWatcherKeepsTheLastValidListWhenAWildcardIsRefused is the whole-file
+// rule seen from the list it protects. A wildcard that is almost right is the
+// mistake the new syntax invites, and the list it is added to -- including the
+// patterns already in force -- has to survive it. A refusal that cost the
+// operator the rest of the list would turn a typo into an outage.
+func TestTextWatcherKeepsTheLastValidListWhenAWildcardIsRefused(t *testing.T) {
+	last := []string{"example.com", "*.example.net"}
+	path := statePath(t, "force-ech-domains.txt")
+	replaceFile(t, path, []byte("example.com\n*.example.net\n"))
+	watcher := watchText(t, path, nil, Options{PollInterval: fastPoll})
+	assertList(t, watcher.Snapshot(), last)
+
+	for _, bad := range []string{
+		"*",
+		"*.com",
+		"*.example.com.",
+		"*.*.example.com",
+		"*.1.2.3.4",
+		"*example.com",
+		".",
+		".com",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			replaceFile(t, path, []byte("example.com\n"+bad+"\n"))
+			err := watcher.ReloadNow()
+			if err == nil {
+				t.Fatalf("the watcher accepted %q as a pattern", bad)
+			}
+			var refusal LineError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("ReloadNow returned %T (%v), want a LineError the operator can locate", err, err)
+			}
+			if refusal.Line != 2 || refusal.Text != bad {
+				t.Fatalf("the refusal names line %d %q, want line 2 %q", refusal.Line, refusal.Text, bad)
+			}
+			if refusal.Reason == "" {
+				t.Fatalf("the refusal for %q says which line it is and not what is wrong with it", bad)
+			}
+			assertList(t, watcher.Snapshot(), last)
 		})
 	}
 }

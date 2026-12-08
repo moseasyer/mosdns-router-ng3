@@ -9,13 +9,13 @@ import (
 	"sync"
 )
 
-// The file this file watches is a list of domain names, one per line, written by
-// an operator and not by a program. Everything here follows from that: the file
-// carries prose, so a comment and a blank line are not entries; the same name is
-// often written twice, so it is one entry; a name is matched against a query
-// that may be capitalised, so it is stored in lower case; and the operator will
-// eventually make a mistake in it, so a mistake is a refusal of the whole file
-// rather than a line nobody notices.
+// The file this file watches is a list of domain names and subdomain patterns,
+// one per line, written by an operator and not by a program. Everything here
+// follows from that: the file carries prose, so a comment and a blank line are
+// not entries; the same name is often written twice, so it is one entry; a name
+// is matched against a query that may be capitalised, so it is stored in lower
+// case; and the operator will eventually make a mistake in it, so a mistake is a
+// refusal of the whole file rather than a line nobody notices.
 //
 // The whole-file refusal is the part that matters most, and it is deliberate. A
 // list that skipped what it could not parse would leave the operator with a
@@ -86,13 +86,13 @@ type TextWatcher struct {
 // NewTrimmedLines returns a watcher for the list of domain names at path.
 //
 // The file is read whole and validated whole: comments and blank lines are
-// dropped, every remaining name is trimmed and lowercased, duplicates are
-// removed keeping the first occurrence, and a line that is not a domain refuses
-// the entire file with a LineError naming it. A file of no bytes at all is
-// refused too, for the reason readDomainList gives. A refusal of any kind leaves
-// the last valid list in place, including the list the caller passed as initial,
-// which is copied so a caller that keeps using its own slice does not find it
-// edited.
+// dropped, every remaining name or subdomain pattern is trimmed and lowercased,
+// duplicates are removed keeping the first occurrence, and a line that is
+// neither an exact name nor a pattern over one refuses the entire file with a
+// LineError naming it. A file of no bytes at all is refused too, for the reason
+// readDomainList gives. A refusal of any kind leaves the last valid list in
+// place, including the list the caller passed as initial, which is copied so a
+// caller that keeps using its own slice does not find it edited.
 func NewTrimmedLines(path string, initial []string, options ...Options) (*TextWatcher, error) {
 	settings, err := oneOptions(path, options)
 	if err != nil {
@@ -211,32 +211,87 @@ func parseDomainList(path, content string) ([]string, error) {
 	return entries, nil
 }
 
+// wildcardBase returns the base domain of a subdomain pattern. Both spellings
+// are accepted and mean the same thing: *.example.com and .example.com match
+// every name below example.com and never example.com itself.
+func wildcardBase(entry string) (string, bool) {
+	switch {
+	case strings.HasPrefix(entry, "*."):
+		return entry[2:], true
+	case strings.HasPrefix(entry, "."):
+		return entry[1:], true
+	default:
+		return "", false
+	}
+}
+
+// IsWildcard reports whether entry is a subdomain pattern rather than an exact
+// name. Both spellings of a pattern count, and the answer is about the spelling
+// alone: validation is what decides whether the base behind the marker is a
+// domain.
+func IsWildcard(entry string) bool {
+	_, wildcard := wildcardBase(entry)
+	return wildcard
+}
+
+// MatchesDomain reports whether name is one the list matches. An exact entry
+// matches the name itself and never a name below it; a subdomain pattern matches
+// every name below its base and never the base itself. Comparison is case
+// insensitive, and the name may carry the trailing dot of a fully qualified
+// query, because both are spellings of the same name rather than different ones.
+func MatchesDomain(entries []string, name string) bool {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	for _, entry := range entries {
+		entry = strings.ToLower(entry)
+		if entry == name {
+			return true
+		}
+		if base, wildcard := wildcardBase(entry); wildcard && strings.HasSuffix(name, "."+base) {
+			return true
+		}
+	}
+	return false
+}
+
 // domainRefusal returns why value is not a domain name the router can force ECH
 // for, and the empty string when it is one. It is one function rather than a
 // predicate beside a diagnostic, because a second place to describe the same
 // rule is a second place for the two to disagree about what a name is.
 //
-// A DNS name and nothing else is accepted: a URL, a wildcard, an address, a
-// single word, a name with a space in it and a name longer than the DNS allows
-// are all refusals. The checks run in the order the reasons are listed, so the
-// reason reported is the first rule the name broke.
+// A DNS name and nothing else is accepted: a URL, an address, a single word, a
+// name with a space in it and a name longer than the DNS allows are all
+// refusals. A subdomain pattern is a marker in front of a name, so the marker is
+// removed first and everything behind it is held to exactly the rules a bare name
+// is -- which is what makes *.*.example.com and *.1.2.3.4 refusals rather than
+// patterns with a strange base -- while a bare * carries no marker and is refused
+// as a one-label name holding a star. The checks run in the order the reasons are
+// listed, so the reason reported is the first rule the name broke.
 func domainRefusal(value string) string {
 	if value == "" {
 		return "a line has no name on it"
 	}
-	if len(value) > maximumDomainLength {
+	base := value
+	if stripped, wildcard := wildcardBase(value); wildcard {
+		base = stripped
+		// A marker with nothing behind it is not a pattern over the root: DNS
+		// has no name below it that a query could carry.
+		if base == "" {
+			return "a subdomain pattern has no base domain after its marker"
+		}
+	}
+	if len(base) > maximumDomainLength {
 		return fmt.Sprintf("a domain name is at most %d characters", maximumDomainLength)
 	}
-	if strings.HasSuffix(value, ".") {
+	if strings.HasSuffix(base, ".") {
 		return "a domain name must not carry a trailing dot"
 	}
-	if strings.Contains(value, "://") {
+	if strings.Contains(base, "://") {
 		return "a domain name is a name, not a URL"
 	}
-	if _, err := netip.ParseAddr(value); err == nil {
+	if _, err := netip.ParseAddr(base); err == nil {
 		return "a domain name must not be an IP address"
 	}
-	labels := strings.Split(value, ".")
+	labels := strings.Split(base, ".")
 	if len(labels) < minimumDomainLabels {
 		return fmt.Sprintf("a domain name has at least %d dot-separated labels, so a bare word is not one", minimumDomainLabels)
 	}

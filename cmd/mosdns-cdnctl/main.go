@@ -22,6 +22,7 @@ import (
 	"mosdns-router/internal/optimizer"
 	"mosdns-router/internal/prober"
 	"mosdns-router/internal/state"
+	"mosdns-router/internal/statewatch"
 	"mosdns-router/internal/status"
 )
 
@@ -632,7 +633,9 @@ func readCloudFrontProfiles(path string) ([]candidate.CloudFrontProfile, error) 
 // whose first non-space character is # is a comment, and a blank line is nothing.
 // The forced-ECH domains are the names a Cloudflare address has to serve besides
 // the provider's own, because a user on one of them would have every query
-// rewritten to it.
+// rewritten to it. A subdomain pattern is read here too and is left in the list
+// for identityProfiles to skip, because the file is the same one the rewriter
+// reads and this reader must not be a second, disagreeing parser of its syntax.
 func readDomainList(path string) ([]string, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
@@ -673,11 +676,20 @@ func readDomainList(path string) ([]string, error) {
 // Two names that differ only in case are one profile, because DNS names are case
 // insensitive and the profile is keyed by the name: two would be the same proof run
 // twice, and the final gate runs under the control lock.
+//
+// A subdomain pattern is skipped. It is a rule about every name below a base and
+// there is no single hostname for a certificate to name, so it names nothing an
+// identity proof could check; the representative domain and every exact entry are
+// what prove a global address answers. The pattern still reaches the rewriter,
+// which is the component that has to act on it.
 func identityProfiles(domains []string) ([]candidate.ProbeProfile, error) {
 	profiles := make([]candidate.ProbeProfile, 0, len(domains))
 	seen := make(map[string]bool, len(domains))
 	for _, domain := range domains {
 		name := strings.ToLower(domain)
+		if statewatch.IsWildcard(name) {
+			continue
+		}
 		if seen[name] {
 			continue
 		}

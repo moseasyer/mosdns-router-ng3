@@ -1123,6 +1123,25 @@ func TestIdentityProfilesAreTheBodyOnlyTraceProfile(t *testing.T) {
 	}
 }
 
+func TestIdentityProfilesSkipWildcardPatterns(t *testing.T) {
+	// A pattern is a rule about names, not a name: there is no single hostname a
+	// certificate could be issued for and proved, so a pattern names no identity
+	// profile. The representative domain and every exact entry still do, because
+	// they are the names an address has to answer for.
+	profiles, err := identityProfiles([]string{"speed.cloudflare.com", "*.example.com", "exact.example.com"})
+	if err != nil {
+		t.Fatalf("identityProfiles: %v", err)
+	}
+	if len(profiles) != 2 {
+		t.Fatalf("profiles = %d, want the representative and the exact entry", len(profiles))
+	}
+	for _, profile := range profiles {
+		if strings.Contains(profile.Hostname, "*") {
+			t.Errorf("wildcard %q became an identity profile", profile.Hostname)
+		}
+	}
+}
+
 func TestTestCommandSaysNothingQualifiedAndPublishesNothing(t *testing.T) {
 	// A run where the identity proof refuses every candidate is not a successful
 	// run, and a timer that recorded it as one would have a day of measurements
