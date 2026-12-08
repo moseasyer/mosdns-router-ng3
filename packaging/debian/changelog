@@ -1,3 +1,23 @@
+mosdns-router (0.5.0) unstable; urgency=medium
+
+  * Add a fixed domestic-only listener on 127.0.0.1:15352, on UDP and TCP. A
+    client that dials it takes the domestic branch for every query, including a
+    name the China list does not match, and does not have to learn the DHCP
+    resolvers.
+  * The global identity proof now requests https://<hostname>/cdn-cgi/trace and
+    accepts a response whose body does not contain "error", matched
+    case-insensitively as a substring. The profile names no expected status, so a
+    403 or 500 with a clean body passes, while a redirect or an error body fails.
+    The health check keeps GET for a body-rule profile instead of switching to
+    HEAD and accepting an empty body.
+  * /etc/mosdns/force-ech-domains.txt accepts *.example.com and .example.com as
+    subdomain patterns. A bare example.com remains an exact match, and a pattern
+    never matches its apex. A pattern forces ECH in the rewriter but is not an
+    identity profile, because there is no single hostname for a certificate to
+    name.
+
+ -- mosdns-router maintainers <mosdns-router@localhost>  Wed, 09 Dec 2026 00:00:00 +0000
+
 mosdns-router (0.3.2) unstable; urgency=high
 
   * The install no longer refuses a machine this package provisions. preflight

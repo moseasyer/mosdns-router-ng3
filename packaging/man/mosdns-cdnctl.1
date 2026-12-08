@@ -1,5 +1,5 @@
 .\" Manual page for mosdns-cdnctl, the control tool this package installs.
-.TH MOSDNS\-CDNCTL 1 "2026-09-27" "mosdns-router 0.1.0" "User Commands"
+.TH MOSDNS\-CDNCTL 1 "2026-12-09" "mosdns-router 0.5.0" "User Commands"
 .SH NAME
 mosdns\-cdnctl \- render, measure, prove and publish this router's configuration
 .SH SYNOPSIS
@@ -526,7 +526,29 @@ Three connection samples per candidate, giving p50, p95, jitter and loss.
 .B identity
 An HTTPS request per identity profile, proving the candidate is the provider it
 claims to be and measuring TLS, TTFB and total time. A candidate that fails here
-is never scored.
+is never scored. The global identity profiles request
+.B https://<hostname>/cdn\-cgi/trace
+and name no expected status: a response is accepted when its body does not
+contain
+.B error
+matched case\-insensitively as a substring, so a 403 or a 500 with a clean body
+passes while a challenge or error page fails. A redirect is refused before the
+body is read. The health check uses GET for a profile that names a body rule; it
+does not downgrade the trace profile to HEAD and accept an empty body. Per\-hostname
+CloudFront profiles keep their own URL, status, header and body claims.
+.PP
+The force\-ECH list may also carry subdomain patterns.
+.B *.example.com
+and
+.B .example.com
+match every strict subdomain of
+.B example.com
+and never the apex; a bare
+.B example.com
+remains an exact entry. A pattern is not an identity profile, because there is no
+single hostname for a certificate to name: the measurement proves the
+representative domain and every exact entry, while the pattern still reaches the
+response rewriter. List a name exactly as well if the proof must cover it.
 .TP
 .B latency
 The proved candidates are ranked by latency and the best
@@ -1014,6 +1036,12 @@ status 4, and it is a different answer from a failure: the two timer units excus
 .TP
 .I /etc/mosdns/policy.yaml
 The policy. Edit this.
+.TP
+.I /etc/mosdns/force\-ech\-domains.txt
+Exact names and subdomain patterns to force ECH for. A pattern forces ECH in the
+rewriter but is not an identity profile; see
+.BR "mosdns\-router" (8)
+for the three forms and the refusal rules.
 .TP
 .I /etc/mosdns/mosdns.yaml
 The generated routing document.
