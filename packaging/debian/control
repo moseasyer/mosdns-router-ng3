@@ -1,5 +1,5 @@
 Package: mosdns-router
-Version: 0.3.2
+Version: 0.5.0
 Section: net
 Priority: optional
 Architecture: amd64 arm64
@@ -11,13 +11,23 @@ Description: DNS router on loopback, with a DNSCrypt foreign resolver
  points this machine's NetworkManager connection at 127.0.0.1 so that all of its
  resolution goes through them.
  .
- The router binds 127.0.0.1:53 and the resolver 127.0.0.1:15353, on UDP and TCP,
- and nothing else; no listener in this package is reachable from another host. A
- name on the pinned China domain list is resolved by the addresses the DHCP lease
- published, and every other name by the loopback resolver. No listener in this
- package is configured with a public resolver address, no document resolution
- over HTTPS is configured anywhere, and no certificate authority, browser
- override or intercepting middlebox is installed.
+ The router binds 127.0.0.1:53 on UDP and TCP and a fixed domestic-only entry
+ point on 127.0.0.1:15352 on UDP and TCP; the resolver listens on 127.0.0.1:15353
+ over TCP and the control API on 127.0.0.1:15354. No listener in this package is
+ reachable from another host. A name on the pinned China domain list is resolved
+ by the addresses the DHCP lease published, and every other name by the loopback
+ resolver. A client that dials 15352 takes the domestic branch for every query,
+ whether or not the name is on the China list. No listener in this package is
+ configured with a public resolver address, no document resolution over HTTPS is
+ configured anywhere, and no certificate authority, browser override or
+ intercepting middlebox is installed.
+ .
+ The identity proof asks each CDN hostname for https://<hostname>/cdn-cgi/trace
+ and accepts a body that does not contain "error", matched case-insensitively as
+ a substring; the profile names no expected status, so a 403 or 500 with a clean
+ body passes while a redirect or an error page fails. The force-ECH list accepts
+ exact names and the *.example.com and .example.com subdomain forms; a pattern
+ forces ECH in the rewriter but is not an identity profile.
  .
  The installation is a transaction. The installer backs up the active connection,
  starts the two daemons, waits for a real resolved answer from the machine's own

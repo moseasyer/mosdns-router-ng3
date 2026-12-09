@@ -143,6 +143,89 @@ func TestParseCloudFrontProfilesFillsThePortAndMethodAProfileOmitted(t *testing.
 		t.Errorf("got candidates %v, want none: the profile named no address", profiles[0].Candidates)
 	}
 }
+func TestParseCloudFrontProfilesAcceptsATraceProfileWithNoExpectedStatus(t *testing.T) {
+	// The trace profile proves an address by the body it serves, not by the
+	// status it chooses: a 403 or a 500 with a clean trace body still came from
+	// the hostname, and a 200 carrying an error body did not.
+	document := profileFile(profileBody(
+		"hostname: "+fixtureHostname,
+		"url: https://"+fixtureHostname+"/cdn-cgi/trace",
+		"body_must_not_contain: [error]"))
+	profiles, err := ParseCloudFrontProfiles(strings.NewReader(document))
+	if err != nil {
+		t.Fatalf("ParseCloudFrontProfiles: %v", err)
+	}
+	if len(profiles) != 1 {
+		t.Fatalf("got %d profiles, want 1: %+v", len(profiles), profiles)
+	}
+	if len(profiles[0].Profile.ExpectedStatus) != 0 {
+		t.Errorf("expected_status = %v, want none", profiles[0].Profile.ExpectedStatus)
+	}
+	if !slices.Equal(profiles[0].Profile.BodyMustNotContain, []string{"error"}) {
+		t.Errorf("body rules = %v, want [error]", profiles[0].Profile.BodyMustNotContain)
+	}
+}
+
+func TestParseCloudFrontProfilesCanonicalisesBodyMustNotContainRules(t *testing.T) {
+	// The rule is matched case-insensitively against the body, so the profile
+	// carries it lower case: two spellings of one marker would otherwise be two
+	// rules that can never disagree, and a case-insensitive duplicate would slip
+	// through the validation that refuses a literal repeat.
+	document := profileFile(profileBody(
+		"hostname: "+fixtureHostname,
+		"url: https://"+fixtureHostname+"/cdn-cgi/trace",
+		"body_must_not_contain: [Error, WARNING]"))
+	profiles, err := ParseCloudFrontProfiles(strings.NewReader(document))
+	if err != nil {
+		t.Fatalf("ParseCloudFrontProfiles: %v", err)
+	}
+	if got, want := profiles[0].Profile.BodyMustNotContain, []string{"error", "warning"}; !slices.Equal(got, want) {
+		t.Errorf("body rules = %v, want %v", got, want)
+	}
+}
+
+func TestParseCloudFrontProfilesAcceptsAnExplicitlyEmptyExpectedStatus(t *testing.T) {
+	// An explicit empty list is the same claim as an omitted one: no status is
+	// checked. The body rule is what holds the profile, so the empty list is not a
+	// missing instruction.
+	document := profileFile(profileBody(
+		"hostname: "+fixtureHostname,
+		"url: https://"+fixtureHostname+"/cdn-cgi/trace",
+		"expected_status: []",
+		"body_must_not_contain: [error]"))
+	profiles, err := ParseCloudFrontProfiles(strings.NewReader(document))
+	if err != nil {
+		t.Fatalf("ParseCloudFrontProfiles: %v", err)
+	}
+	if len(profiles[0].Profile.ExpectedStatus) != 0 {
+		t.Errorf("expected_status = %v, want none", profiles[0].Profile.ExpectedStatus)
+	}
+	if !slices.Equal(profiles[0].Profile.BodyMustNotContain, []string{"error"}) {
+		t.Errorf("body rules = %v, want [error]", profiles[0].Profile.BodyMustNotContain)
+	}
+}
+
+func TestParseCloudFrontProfilesRefusesAnUnusableBodyMustNotContainRule(t *testing.T) {
+	// A rule is a short marker, not a document: an empty one asks for nothing, a
+	// long one is not a marker, a control character would never match a text body
+	// and a case-insensitive repeat is the same rule written twice.
+	for name, rule := range map[string]string{
+		"an empty rule":                   `""`,
+		"a rule past the length bound":    strings.Repeat("e", 257),
+		"a rule with a control character": `"er\tror"`,
+		"a rule repeated in another case": `error, ERROR`,
+	} {
+		document := profileFile(profileBody(
+			"hostname: "+fixtureHostname,
+			"url: https://"+fixtureHostname+"/index.html",
+			"expected_status: [200]",
+			"body_must_not_contain: ["+rule+"]"))
+		if profiles, err := ParseCloudFrontProfiles(strings.NewReader(document)); err == nil {
+			t.Errorf("ParseCloudFrontProfiles accepted %s and returned %+v", name, profiles)
+		}
+	}
+}
+
 func TestParseCloudFrontProfilesAcceptsAProfileWithNoProfiles(t *testing.T) {
 	profiles, err := ParseCloudFrontProfiles(strings.NewReader("schema_version: 1\nprofiles: []\n"))
 	if err != nil {
@@ -272,8 +355,6 @@ func TestParseCloudFrontProfilesRefusesAProfileThatIsInconsistentWithItself(t *t
 		"a method in the wrong case": profileFile(profileBody(
 			"hostname: "+fixtureHostname, "url: https://"+fixtureHostname+"/index.html", "expected_status: [200]",
 			"method: get")),
-		"an expected status that is empty": profileFile(profileBody(
-			"hostname: "+fixtureHostname, "url: https://"+fixtureHostname+"/index.html", "expected_status: []")),
 		"an expected status that is not a status": profileFile(profileBody(
 			"hostname: "+fixtureHostname, "url: https://"+fixtureHostname+"/index.html", "expected_status: [99]")),
 		"an expected status above the range": profileFile(profileBody(

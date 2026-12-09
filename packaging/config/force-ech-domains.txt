@@ -1,10 +1,36 @@
 # mosdns-router forced-ECH domain list.
 #
-# One domain per line. A line whose first non-space character is # is a comment, a
-# blank line is nothing, and everything after a # on a line ends the entry. A
-# domain on this list has ECH forced for it even when the router cannot tell
-# whether the name is censored, which is the whole point: a name you know is
-# censored should not have to be recognised before it is protected.
+# One entry per line. A line whose first non-space character is # is a comment and
+# a blank line is nothing; a # anywhere else is part of the line, so a line that
+# carries it is not a name and is refused. An entry on this list has ECH forced
+# for it even when the router cannot tell whether it is censored, which is the
+# whole point: a name you know is censored should not have to be recognised
+# before it is protected.
+#
+# THREE FORMS ARE ACCEPTED:
+#
+#   example.com     An exact name. It forces ECH for example.com itself and for no
+#                   name below it.
+#   *.example.com   Every strict subdomain of example.com: a.example.com,
+#                   a.b.example.com, and so on. It does NOT cover example.com
+#                   itself, so write the bare name as well if you want both.
+#   .example.com    The same pattern as *.example.com, spelled the other way.
+#                   Both spellings mean exactly the same thing.
+#
+# Matching is case-insensitive and ignores the trailing dot of a fully qualified
+# query name. A pattern is matched on label boundaries, so *.example.com never
+# matches example.com, notexample.com or evil-example.com. These forms are all
+# refused: *, *.com, *.example.com., *.*.example.com, *.1.2.3.4, *example.com,
+# "." and ".com", as is an entry with a trailing dot of its own. A mistake
+# refuses the whole file and keeps the last valid list, rather than forcing ECH
+# for a name you did not write.
+#
+# A PATTERN IS NOT AN IDENTITY PROFILE. mosdns-cdnctl proves a global address
+# against the representative domain and every EXACT entry on this list, because a
+# certificate has to name one hostname and a pattern names none. A wildcard still
+# forces ECH in the rewriter; it just adds nothing to the set of names an address
+# is proved against. If you need the identity proof to cover a name, list it
+# exactly as well.
 #
 # The shipped file is empty OF ENTRIES ON PURPOSE, and it carries this comment
 # rather than being zero bytes, because a zero-byte list is REFUSED by the

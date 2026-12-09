@@ -21,12 +21,16 @@ const (
 
 	// httpsPort is the port a profile URL resolves to when it names none.
 	httpsPort = 443
+
+	// maximumBodyRefusalLength bounds one literal the body must not contain. A
+	// rule is a short marker such as "error", not a document.
+	maximumBodyRefusalLength = 256
 )
 
 // ProbeProfile is what a prober has to check to decide that an address is really
 // serving one hostname: the name to send, the URL to fetch, the method and port
 // to use, the statuses that mean the content arrived, the headers that must be
-// there, and the digest the body must have.
+// there, the digest the body must have, and the markers the body must not carry.
 type ProbeProfile struct {
 	// Hostname is the only name this profile may ever be used for. It is
 	// mandatory, and it is the key of the per-hostname mapping.
@@ -39,13 +43,20 @@ type ProbeProfile struct {
 	// to.
 	Port uint16 `yaml:"port"`
 	// ExpectedStatus lists the response statuses that mean the request was
-	// answered. Anything else, including a redirect, is a failure.
+	// answered. Anything else, including a redirect, is a failure. An empty list
+	// makes no claim about the status, which is how a body-only trace profile is
+	// held to the body it must not contain rather than to a status the edge is
+	// free to choose.
 	ExpectedStatus []int `yaml:"expected_status"`
 	// RequiredHeader lists headers a response must carry, by canonical name.
 	RequiredHeader map[string]string `yaml:"required_headers"`
 	// BodySHA256 is the digest the body must have, or empty when the body is not
 	// identity.
 	BodySHA256 string `yaml:"body_sha256"`
+	// BodyMustNotContain lists literal markers that must not appear in the body,
+	// matched case-insensitively as substrings. It is how a trace profile reads a
+	// body whose exact bytes the edge is free to vary.
+	BodyMustNotContain []string `yaml:"body_must_not_contain"`
 }
 
 // CloudFrontProfile is one hostname to measure, and the addresses a profile named
@@ -98,9 +109,10 @@ type profileEntry struct {
 // name the same hostname, in any spelling, because the state file publishes one
 // address per hostname. Everything else is checked against itself: the URL must be
 // an https URL for that hostname, the port must be the one the URL resolves to,
-// the method must be one this release can send, the statuses must be statuses, the
-// required headers must be real header names with printable values, and the body
-// digest must be a lowercase SHA-256.
+// the method must be one this release can send, any statuses must be statuses, the
+// required headers must be real header names with printable values, the body
+// digest must be a lowercase SHA-256, and every body rule must be a short marker
+// with no case-insensitive repeat.
 func ParseCloudFrontProfiles(reader io.Reader) ([]CloudFrontProfile, error) {
 	if reader == nil {
 		return nil, errors.New("a reader is required to parse a profile document")
@@ -164,6 +176,10 @@ func (e profileEntry) profile() (CloudFrontProfile, error) {
 	if err != nil {
 		return CloudFrontProfile{}, err
 	}
+	profile.Profile.BodyMustNotContain, err = canonicalBodyRefusals(profile.Profile.BodyMustNotContain)
+	if err != nil {
+		return CloudFrontProfile{}, err
+	}
 	if e.Address != "" {
 		address, err := parsePublicIPv4(e.Address)
 		if err != nil {
@@ -180,10 +196,13 @@ func (e profileEntry) profile() (CloudFrontProfile, error) {
 // Validate refuses a profile a prober could not hold to, whether it was parsed
 // from a document or built by hand. The hostname must be a DNS name, the URL an
 // https URL for that exact hostname, the port the one the URL resolves to, the
-// method one this release sends, the statuses real statuses with no repeats, the
-// required headers printable header names, and the body digest a lowercase
-// SHA-256. Every address the profile names must be an address a published rewrite
-// target may name.
+// method one this release sends, any statuses real statuses with no repeats, the
+// required headers printable header names, the body digest a lowercase SHA-256,
+// and every body rule a non-empty marker with no control characters and no
+// case-insensitive repeat. A profile that names no status makes no claim about
+// the status, which is how a body-only trace profile is held to its body. Every
+// address the profile names must be an address a published rewrite target may
+// name.
 func (p CloudFrontProfile) Validate() error {
 	if !validHostname(p.Profile.Hostname) {
 		return fmt.Errorf("hostname %q must be a DNS name without a scheme, a path, an address or a wildcard", p.Profile.Hostname)
@@ -201,9 +220,6 @@ func (p CloudFrontProfile) Validate() error {
 	if p.Profile.Method != http.MethodGet && p.Profile.Method != http.MethodHead {
 		return fmt.Errorf("method must be %s or %s, got %q", http.MethodGet, http.MethodHead, p.Profile.Method)
 	}
-	if len(p.Profile.ExpectedStatus) == 0 {
-		return errors.New("expected_status must name at least one status")
-	}
 	seen := make(map[int]struct{}, len(p.Profile.ExpectedStatus))
 	for index, status := range p.Profile.ExpectedStatus {
 		if status < 100 || status > 599 {
@@ -219,6 +235,9 @@ func (p CloudFrontProfile) Validate() error {
 	}
 	if p.Profile.BodySHA256 != "" && !isLowerHex(p.Profile.BodySHA256, 64) {
 		return fmt.Errorf("body_sha256 %q must be empty or a 64 character lowercase hex SHA-256", p.Profile.BodySHA256)
+	}
+	if _, err := canonicalBodyRefusals(p.Profile.BodyMustNotContain); err != nil {
+		return err
 	}
 	for index, address := range p.Candidates {
 		if !validPublicIPv4(address) {
@@ -285,6 +304,39 @@ func canonicalHeaders(headers map[string]string) (map[string]string, error) {
 			return nil, fmt.Errorf("required_headers names %q twice once the spelling is canonical", key)
 		}
 		canonical[key] = value
+	}
+	return canonical, nil
+}
+
+// canonicalBodyRefusals checks the body rules and returns them lower case, so a
+// prober compares one spelling against a lower-cased body. A rule is a marker, so
+// an empty one asks for nothing, one past the bound is not a marker, a control
+// character would never match a text body, and a repeat that differs only in case
+// is the same rule written twice.
+func canonicalBodyRefusals(rules []string) ([]string, error) {
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	canonical := make([]string, 0, len(rules))
+	seen := make(map[string]struct{}, len(rules))
+	for index, rule := range rules {
+		if rule == "" {
+			return nil, fmt.Errorf("body_must_not_contain[%d] is empty, so it refuses nothing", index)
+		}
+		if len(rule) > maximumBodyRefusalLength {
+			return nil, fmt.Errorf("body_must_not_contain[%d] is %d bytes, longer than the %d a marker may be", index, len(rule), maximumBodyRefusalLength)
+		}
+		for offset := 0; offset < len(rule); offset++ {
+			if rule[offset] < ' ' || rule[offset] == 0x7f {
+				return nil, fmt.Errorf("body_must_not_contain[%d] carries a control character", index)
+			}
+		}
+		lowered := strings.ToLower(rule)
+		if _, repeated := seen[lowered]; repeated {
+			return nil, fmt.Errorf("body_must_not_contain names %q twice once the spelling is case-folded", rule)
+		}
+		seen[lowered] = struct{}{}
+		canonical = append(canonical, lowered)
 	}
 	return canonical, nil
 }

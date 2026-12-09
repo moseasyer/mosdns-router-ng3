@@ -1,5 +1,5 @@
 .\" Manual page for the mosdns-router DNS router as this package installs it.
-.TH MOSDNS\-ROUTER 8 "2026-09-27" "mosdns-router 0.1.0" "System Administration"
+.TH MOSDNS\-ROUTER 8 "2026-12-09" "mosdns-router 0.5.0" "System Administration"
 .SH NAME
 mosdns\-router \- the machine's DNS router, on loopback only
 .SH SYNOPSIS
@@ -11,12 +11,18 @@ mosdns\-router \- the machine's DNS router, on loopback only
 .BR mosdns\-router (8)
 is the resolver this package makes a machine's own. It binds
 .B 127.0.0.1:53
-on UDP and TCP, and nothing else on any other address; it also opens a second
-loopback listener, on
+on UDP and TCP as the machine's main entry point, and
+.B 127.0.0.1:15352
+on UDP and TCP as a domestic\-only entry point whose every query takes the
+domestic branch, including a name the China list does not match. The package's
+DNSCrypt resolver listens on
+.B 127.0.0.1:15353
+over TCP for the foreign branch, and the HTTP control API listens on
 .B 127.0.0.1:15354
-with no address outside the loopback, which is where
+where
 .BR "mosdns\-cdnctl" (1)
-asks it to drop the foreign cache. It is started by
+asks the router to drop the foreign cache. No listener in this package is
+reachable from another host. The router is started by
 .BR mosdns\-router.service (5).
 The routing document it reads is
 .IR /etc/mosdns/mosdns.yaml ,
@@ -32,6 +38,14 @@ the DNS servers NetworkManager has in use for that device, and every other name
 goes to the loopback DNSCrypt resolver over TCP. There is no fallback between them:
 a foreign query that cannot be answered fails, and is never re\-asked inside the
 network the user is leaving.
+.PP
+A client that dials
+.B 127.0.0.1:15352
+takes the domestic branch for every query, whether or not the name is on the
+China list. The address is fixed rather than learned from the lease, so a client
+can use it across a DHCP change and across a router restart. It is the same
+domestic path as the main listener's China\-list match, not a second set of
+resolvers.
 .SS "Where the domestic branch gets its resolvers"
 A NetworkManager dispatcher hook publishes the resolvers in use, and the router
 reads what it published. The hook is not this package's idea of a DHCP client: it
@@ -318,10 +332,36 @@ reports which of them can be reached, and
 empties the router's answer cache.
 .TP
 .I /etc/mosdns/force\-ech\-domains.txt
-Domains to force ECH for. One per line; a line whose first non\-space character is
-# is a comment, a blank line is nothing, and everything after a # on a line ends the
-entry. Ships with no entries, and carries a comment line rather than being zero bytes
-because a zero\-byte list is refused.
+Domains and subdomain patterns to force ECH for. One per line; a line whose first
+non\-space character is # is a comment and a blank line is nothing; a # anywhere
+else is part of the entry and is refused. Three forms are accepted:
+.B example.com
+is an exact name and covers no name below it;
+.B *.example.com
+and
+.B .example.com
+both match every strict subdomain of
+.B example.com
+and never the apex itself. Matching is case\-insensitive and tolerates the query's
+trailing dot. These forms are refused:
+.BR * ,
+.BR *.com ,
+.BR *.example.com. ,
+.BR *.*.example.com ,
+.BR *.1.2.3.4 ,
+.BR *example.com ,
+.B .
+and
+.BR .com .
+A mistake refuses the whole file and keeps the last valid list. Ships with no
+entries, and carries a comment line rather than being zero bytes because a
+zero\-byte list is refused.
+.PP
+A pattern is not an identity profile. The CDN measurement proves an address
+against the representative domain and every exact entry, because a certificate
+has to name one hostname and a pattern names none; a pattern still forces ECH in
+the response rewriter. List a name exactly as well if the identity proof must
+cover it.
 .PP
 No restart is needed to edit this file: the rewriter reads it about twice a second,
 so a new entry is in force immediately. /etc/mosdns/policy.yaml is the file that

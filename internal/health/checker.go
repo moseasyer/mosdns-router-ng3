@@ -1068,25 +1068,26 @@ func decideVerdict(ctx context.Context, subject candidate.Candidate, answers []p
 // healthProfile is the profile a health check proves an address with, and the one
 // change it makes is the method.
 //
-// A profile that names no body is proved with a HEAD. It asks the same question -
-// the same chain for the same hostname, the same name in SNI and in Host, the same
-// expected status and the same required headers - and asks it without transferring
-// a document, which is what makes the check low-traffic: the selector is watched
-// every two minutes and the response body is the one part of the identity the
-// profile itself never claimed anything about.
+// A profile that names no body claim is proved with a HEAD. It asks the same
+// question - the same chain for the same hostname, the same name in SNI and in
+// Host, the same expected status and the same required headers - and asks it
+// without transferring a document, which is what makes the check low-traffic: the
+// selector is watched every two minutes and the response body is the one part of
+// the identity the profile itself never claimed anything about.
 //
-// A profile that names a body digest keeps its GET, because a HEAD response has no
-// body to hash and a check that asked for HEAD from such a profile would be
-// answering a question the profile did not pose. The body is then read through the
-// same identity path and the same cap as every other identity probe
-// (prober.DefaultMaxIdentityBodyBytes, 64 KiB), because a health check that raised
-// the ceiling for itself would be a second, larger uncharged egress.
+// A profile that names a body digest or a body marker keeps its GET, because a
+// HEAD response has no body to hash or grep and a check that asked for HEAD from
+// such a profile would be answering a question the profile did not pose. The body
+// is then read through the same identity path and the same cap as every other
+// identity probe (prober.DefaultMaxIdentityBodyBytes, 64 KiB), because a health
+// check that raised the ceiling for itself would be a second, larger uncharged
+// egress.
 //
 // A profile that already asks for a HEAD is left asking for one. There is no third
 // case: the candidate package's own validator holds a profile to GET or HEAD, so a
 // method outside those two cannot reach this.
 func healthProfile(profile candidate.ProbeProfile) candidate.ProbeProfile {
-	if profile.BodySHA256 != "" {
+	if profile.BodySHA256 != "" || len(profile.BodyMustNotContain) > 0 {
 		return profile
 	}
 	if profile.Method == "" || profile.Method == http.MethodGet {

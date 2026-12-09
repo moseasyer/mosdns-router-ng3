@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1090,6 +1091,54 @@ func TestTestCommandProvesAGlobalCandidateAgainstEveryIdentityDomain(t *testing.
 	// list, the repeat collapsed. Three candidates against three profiles each.
 	if got := stub.proofs(); got != 9 {
 		t.Errorf("the prober was asked for %d identity proofs, want 9: three candidates against three profiles", got)
+	}
+}
+
+func TestIdentityProfilesAreTheBodyOnlyTraceProfile(t *testing.T) {
+	// The global profile proves an address by the trace body it serves, not by a
+	// status the edge chooses: a 403 or a 500 with a clean body still came from
+	// the hostname, and a 200 carrying an error body did not. The representative
+	// domain leads the set like it leads the run's refusals.
+	profiles, err := identityProfiles([]string{defaultRepresentativeDomain, "strict.example.test", "secure.example.test"})
+	if err != nil {
+		t.Fatalf("identityProfiles: %v", err)
+	}
+	if len(profiles) != 3 {
+		t.Fatalf("got %d profiles, want 3: %+v", len(profiles), profiles)
+	}
+	if profiles[0].Hostname != defaultRepresentativeDomain {
+		t.Errorf("the first profile is for %q, want the representative domain %q", profiles[0].Hostname, defaultRepresentativeDomain)
+	}
+	for _, profile := range profiles {
+		wantURL := "https://" + profile.Hostname + "/cdn-cgi/trace"
+		if profile.URL != wantURL {
+			t.Errorf("the profile for %s names %q, want %q", profile.Hostname, profile.URL, wantURL)
+		}
+		if len(profile.ExpectedStatus) != 0 {
+			t.Errorf("the profile for %s names statuses %v, want none: the body is the claim", profile.Hostname, profile.ExpectedStatus)
+		}
+		if !slices.Equal(profile.BodyMustNotContain, []string{"error"}) {
+			t.Errorf("the body rules for %s = %v, want [error]", profile.Hostname, profile.BodyMustNotContain)
+		}
+	}
+}
+
+func TestIdentityProfilesSkipWildcardPatterns(t *testing.T) {
+	// A pattern is a rule about names, not a name: there is no single hostname a
+	// certificate could be issued for and proved, so a pattern names no identity
+	// profile. The representative domain and every exact entry still do, because
+	// they are the names an address has to answer for.
+	profiles, err := identityProfiles([]string{"speed.cloudflare.com", "*.example.com", "exact.example.com"})
+	if err != nil {
+		t.Fatalf("identityProfiles: %v", err)
+	}
+	if len(profiles) != 2 {
+		t.Fatalf("profiles = %d, want the representative and the exact entry", len(profiles))
+	}
+	for _, profile := range profiles {
+		if strings.Contains(profile.Hostname, "*") {
+			t.Errorf("wildcard %q became an identity profile", profile.Hostname)
+		}
 	}
 }
 

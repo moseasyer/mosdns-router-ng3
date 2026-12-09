@@ -988,6 +988,27 @@ func TestTheHealthProbeUsesHeadOnlyWhenTheProfileNamesNoBody(t *testing.T) {
 	}
 }
 
+// A body rule is a claim about the document as much as a digest is: a HEAD
+// response carries no body, so a check that downgraded a body-rule profile to HEAD
+// would be answering a question the profile did not pose.
+func TestTheHealthProbeKeepsGetForAProfileThatNamesOnlyABodyRule(t *testing.T) {
+	bodyRule := identityProfile(cloudFrontHostname)
+	bodyRule.URL = "https://" + cloudFrontHostname + "/cdn-cgi/trace"
+	bodyRule.ExpectedStatus = nil
+	bodyRule.BodyMustNotContain = []string{"error"}
+	profiles := optimizer.Profiles{
+		Global: []candidate.ProbeProfile{bodyRule},
+	}
+	w := newWorld(t, publishedSelector(), profiles, 3)
+	w.check()
+
+	asked := w.prober.asked()
+	want := []string{"104.16.1.1 " + cloudFrontHostname + " GET"}
+	if !slices.Equal(asked, want) {
+		t.Errorf("proofs asked for:\n got %v\nwant %v", asked, want)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // what a transition does
 // ---------------------------------------------------------------------------

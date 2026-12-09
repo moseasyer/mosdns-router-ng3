@@ -2377,6 +2377,30 @@ func TestANewForceECHListIsServedToTheNextQuery(t *testing.T) {
 	}
 }
 
+// A subdomain pattern on the allowlist covers every name below its base, which
+// is the form an operator needs for a domain whose censored names they cannot
+// enumerate. It must not cover the base itself or a sibling that merely ends in
+// the same letters: a pattern is a rule about labels, not a suffix of text.
+func TestAForceECHWildcardForcesItsSubdomains(t *testing.T) {
+	h := newHarness(t)
+	writeFile(t, h.forcePath, []byte("*.example.com\n"))
+	h.waitFor(t, "the wildcard allowlist to be served", func() bool {
+		return len(h.plugin.force.Snapshot()) == 1 && h.plugin.force.Snapshot()[0] == "*.example.com"
+	})
+	if !forcedIsServed(t, h, "a.example.com.") {
+		t.Error("a subdomain of the wildcard is not forced")
+	}
+	if !forcedIsServed(t, h, "a.b.example.com.") {
+		t.Error("a deeper subdomain of the wildcard is not forced")
+	}
+	if forcedIsServed(t, h, "example.com.") {
+		t.Error("the wildcard forced its apex")
+	}
+	if forcedIsServed(t, h, "notexample.com.") {
+		t.Error("the wildcard forced a name outside its base")
+	}
+}
+
 // One malformed line keeps the last valid list, and says which line stopped it.
 // Losing strict ECH silently is the failure this file exists to prevent, so the
 // list is kept whole and the refusal is loud.
