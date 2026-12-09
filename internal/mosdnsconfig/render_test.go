@@ -1050,16 +1050,16 @@ func TestRenderIsAStableFunctionOfItsInputs(t *testing.T) {
 	// Every path this renderer takes has to reach the document. A renderer that
 	// ignored one would be stable in the way an empty document is stable.
 	for name, elsewhere := range map[string]Paths{
-		"the China list path":  withCNDomains(ProductionPaths(), "/var/lib/mosdns/lists/other.txt"),
-		"the state document":   withDHCPState(ProductionPaths(), "/run/mosdns/other.json"),
-		"the listen address":   withListen(ProductionPaths(), "127.0.0.1:5353"),
-		"the policy path":      withPolicy(ProductionPaths(), "/etc/mosdns/other-policy.yaml"),
-		"the foreign listener": withForeignListener(ProductionPaths(), "tcp://127.0.0.1:25353"),
+		"the China list path":   withCNDomains(ProductionPaths(), "/var/lib/mosdns/lists/other.txt"),
+		"the state document":    withDHCPState(ProductionPaths(), "/run/mosdns/other.json"),
+		"the listen address":    withListen(ProductionPaths(), "127.0.0.1:5353"),
+		"the policy path":       withPolicy(ProductionPaths(), "/etc/mosdns/other-policy.yaml"),
+		"the foreign listener":  withForeignListener(ProductionPaths(), "tcp://127.0.0.1:25353"),
 		"the domestic listener": withDomesticListen(ProductionPaths(), "127.0.0.1:15355"),
-		"the selector path":    withSelector(ProductionPaths(), "/var/lib/mosdns/runtime/other.json"),
-		"the force-ECH list":   withForceECH(ProductionPaths(), "/etc/mosdns/other-domains.txt"),
-		"the ECH state path":   withECHState(ProductionPaths(), "/var/lib/mosdns/runtime/other-ech.json"),
-		"the prefix list path": withCloudflarePrefixes(ProductionPaths(), "/var/lib/mosdns/lists/other-prefixes.txt"),
+		"the selector path":     withSelector(ProductionPaths(), "/var/lib/mosdns/runtime/other.json"),
+		"the force-ECH list":    withForceECH(ProductionPaths(), "/etc/mosdns/other-domains.txt"),
+		"the ECH state path":    withECHState(ProductionPaths(), "/var/lib/mosdns/runtime/other-ech.json"),
+		"the prefix list path":  withCloudflarePrefixes(ProductionPaths(), "/var/lib/mosdns/lists/other-prefixes.txt"),
 	} {
 		other, err := Render(config.Defaults(), elsewhere)
 		if err != nil {
