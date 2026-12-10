@@ -74,11 +74,17 @@ packaging/config/cloudfront-domains.yaml        /etc/mosdns/cloudfront-domains.y
 packaging/config/watchdog.yaml                  /etc/mosdns/watchdog.yaml
 
 # --- the NetworkManager hook --------------------------------------------------
-# The ONLY file outside /var/lib/mosdns that this package installs and owns outright.
-# The uninstaller removes it, and `postrm purge` removes it again for a removal whose
-# uninstaller could not run; the conffiles under /etc/mosdns are dpkg's, which is why
-# the two of them are the whole of what "under /etc" means for this package.
+# The ONLY paths outside /var/lib/mosdns that this package installs and owns
+# outright. NetworkManager discovers scripts only at the TOP LEVEL of dispatcher.d,
+# and a top-level entry is no-wait only when it is a symbolic link into no-wait.d.
+# So the hook itself is the first line and the link NetworkManager actually finds
+# is the second: a file placed only in no-wait.d is never run, which is how a
+# reboot left the router with no published DHCP generation. The uninstaller
+# removes both, and `postrm purge` removes both again for a removal whose
+# uninstaller could not run; the conffiles under /etc/mosdns are dpkg's, which is
+# why these two and those are the whole of what "under /etc" means here.
 packaging/networkmanager/10-mosdns-dhcp-bridge  /etc/NetworkManager/dispatcher.d/no-wait.d/10-mosdns-dhcp-bridge
+packaging/networkmanager/10-mosdns-dhcp-bridge  /etc/NetworkManager/dispatcher.d/10-mosdns-dhcp-bridge
 
 # --- the tmpfiles entry, the documentation and the pinned reference data -----
 # /usr/share and not /var/lib: /var/lib holds generated state, and a package that

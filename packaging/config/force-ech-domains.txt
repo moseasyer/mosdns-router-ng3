@@ -37,13 +37,33 @@
 # response rewriter. A file of nothing but comments is how this project ships
 # "forcing off": the router starts with an empty list and one warning.
 #
-# NO RESTART IS NEEDED TO EDIT THIS FILE. The rewriter reads it about twice a
-# second, so a name you add is in force before you have finished reading this
-# comment. What DOES need a restart is /etc/mosdns/policy.yaml, because
-# ech.enabled, ech.failure_policy and ech.stale_grace are resolved once when the
-# router starts. So:
+# NO RESTART IS NEEDED TO EDIT THIS FILE, BUT A CACHE CAN STILL HOLD THE OLD
+# ANSWER. The rewriter reads this file about twice a second, and it rewrites every
+# answer as it leaves the router -- including an answer the router's own cache
+# served -- so the router starts enforcing a new entry within about a second.
 #
-#   * editing THIS file: nothing to do, it is picked up on its own;
+# What does not change that fast is a cache between the router and you. When
+# systemd-resolved (or your browser) has already asked for a name, it keeps the
+# answer it holds until that answer's TTL expires; the TTL belongs to the answer,
+# not to this file, and it is often around five minutes for the HTTPS record.
+# Until then the client does not ask the router again, so there is no new answer
+# for the new entry to rewrite. That wait is the client cache, not the router
+# failing to reload.
+#
+# Make a saved edit take effect immediately by flushing those caches:
+#
+#   sudo resolvectl flush-caches
+#
+# and clear the browser's DNS cache too -- Firefox: about:networking#dns, then
+# "Clear DNS Cache"; Chrome/Chromium: chrome://net-internals/#dns, then "Clear
+# host cache" -- or simply restart the browser. A private window starts with an
+# empty cache and is the quickest way to check the router's own behaviour.
+#
+# Editing /etc/mosdns/policy.yaml is different: ech.enabled, ech.failure_policy
+# and ech.stale_grace are resolved once when the router starts. So:
+#
+#   * editing THIS file: the router picks it up within about a second; flush the
+#     client caches above if you do not want to wait for their TTL;
 #   * editing the policy:  sudo systemctl restart mosdns-router
 #
 # This file is a conffile, so an upgrade of the package asks you whether to keep

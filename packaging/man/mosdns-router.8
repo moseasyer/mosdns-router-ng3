@@ -1,5 +1,5 @@
 .\" Manual page for the mosdns-router DNS router as this package installs it.
-.TH MOSDNS\-ROUTER 8 "2026-12-09" "mosdns-router 0.5.0" "System Administration"
+.TH MOSDNS\-ROUTER 8 "2026-12-10" "mosdns-router 0.5.1" "System Administration"
 .SH NAME
 mosdns\-router \- the machine's DNS router, on loopback only
 .SH SYNOPSIS
@@ -48,7 +48,14 @@ domestic path as the main listener's China\-list match, not a second set of
 resolvers.
 .SS "Where the domestic branch gets its resolvers"
 A NetworkManager dispatcher hook publishes the resolvers in use, and the router
-reads what it published. The hook is not this package's idea of a DHCP client: it
+reads what it published. NetworkManager scans only the top level of
+.IR /etc/NetworkManager/dispatcher.d/ ,
+so the entry it runs is
+.IR /etc/NetworkManager/dispatcher.d/10-mosdns\-dhcp\-bridge ,
+a relative symbolic link into
+.I no-wait.d
+that makes the hook run without holding the DHCP event open. The hook is not
+this package's idea of a DHCP client: it
 asks NetworkManager, in order, for the raw lease's
 .B domain_name_servers
 , then this event's own dispatcher variables, then the device's effective DNS, and
@@ -492,9 +499,10 @@ rather than acted on.
 .SH ACCOUNTS AND REMOVAL
 A purge removes
 .BR /var/lib/mosdns ,
-the ownership marker, the NetworkManager dispatcher hook under
-.IR /etc/NetworkManager/dispatcher.d/no-wait.d/ ,
-and the bridge's
+the ownership marker, the NetworkManager dispatcher hook and the top\-level
+symbolic link under
+.I /etc/NetworkManager/dispatcher.d/
+that makes NetworkManager discover it, and the bridge's
 .B __pycache__
 directory under
 .IR /usr/lib/mosdns-router/mosdns_dhcp_bridge/ .

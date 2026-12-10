@@ -2,10 +2,19 @@
 # The NetworkManager dispatcher hook, and the one thing in this package that
 # NetworkManager runs.
 #
-# WHY no-wait.d AND NOT dispatcher.d: this hook reads NetworkManager's own state
-# with nmcli and rewrites one runtime file. A blocking hook holds the DHCP event
-# open for the length of that call, and a DHCP event is a moment where the machine
-# is mid-transition. no-wait.d is the directory for a hook that must not.
+# WHY THE FILE IS IN no-wait.d AND A LINK IS AT THE TOP LEVEL: this hook reads
+# NetworkManager's own state with nmcli and rewrites one runtime file. A blocking
+# hook holds the DHCP event open for the length of that call, and a DHCP event is
+# a moment where the machine is mid-transition, so the hook must run no-wait.
+#
+# NetworkManager does NOT scan no-wait.d. It scans the TOP LEVEL of dispatcher.d
+# and calls an entry no-wait only when that entry is a symbolic link whose target's
+# directory resolves to no-wait.d (src/nm-dispatcher/nm-dispatcher.c,
+# _find_scripts and script_must_wait; man NetworkManager-dispatcher). So the package
+# installs THIS file here and a relative link named 10-mosdns-dhcp-bridge at the
+# top level pointing at no-wait.d/10-mosdns-dhcp-bridge. A file placed only in this
+# directory is never discovered, which is exactly how a reboot used to leave the
+# machine with no published DHCP generation until the package was reinstalled.
 #
 # WHY THE INVOCATION IS PINNED RATHER THAN A SCRIPT ON $PATH: NetworkManager runs
 # dispatcher scripts with a minimal environment, and a bare program name would

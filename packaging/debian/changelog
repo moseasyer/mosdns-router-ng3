@@ -1,3 +1,22 @@
+mosdns-router (0.5.1) unstable; urgency=medium
+
+  * Fix DNS disappearing after a reboot on a NetworkManager machine, where a
+    reinstall was the only cure. The dispatcher hook was installed only in
+    dispatcher.d/no-wait.d, and NetworkManager does not scan that directory: it
+    discovers scripts at the top level of dispatcher.d and calls one no-wait
+    only when the top-level entry is a symbolic link whose target's directory
+    resolves to no-wait.d. The package now installs the hook and that relative
+    link, so the DHCP generation is published after a boot, and uninstall and
+    purge remove both paths.
+  * /etc/mosdns/force-ech-domains.txt now says how to make an edit take effect
+    immediately. The router applies it within about a second, including to an
+    answer its own cache serves; a delay of several minutes is a client cache
+    holding the old answer until its TTL expires. Flush it with
+    `sudo resolvectl flush-caches` and clear the browser's DNS cache, and note
+    that a policy.yaml edit still needs a router restart.
+
+ -- mosdns-router maintainers <mosdns-router@localhost>  Thu, 10 Dec 2026 00:00:00 +0000
+
 mosdns-router (0.5.0) unstable; urgency=medium
 
   * Add a fixed domestic-only listener on 127.0.0.1:15352, on UDP and TCP. A

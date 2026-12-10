@@ -27,7 +27,7 @@ PACKAGE=mosdns-router
 # the first version of this script called both `VERSION`, so a `VERSION=` the Makefile
 # passed in was silently ignored and the shipped binary's version was whatever this
 # line said rather than the revision the Makefile had computed.
-PACKAGE_VERSION=0.5.0
+PACKAGE_VERSION=0.5.1
 BUILD=build
 STAGE=
 STAGE_ONLY=
@@ -378,8 +378,17 @@ place packaging/config/cloudfront-domains.yaml /etc/mosdns/cloudfront-domains.ya
 place packaging/config/watchdog.yaml /etc/mosdns/watchdog.yaml 644
 
 # The NetworkManager hook, executable, because NetworkManager runs it.
+#
+# The file lives in no-wait.d, but NetworkManager DOES NOT SCAN that directory.
+# It scans the top level of dispatcher.d and calls a script no-wait only when the
+# entry it found there is a symbolic link whose target's directory resolves to
+# no-wait.d (src/nm-dispatcher/nm-dispatcher.c, _find_scripts and
+# script_must_wait; man NetworkManager-dispatcher). So the discovered entry is a
+# relative link at the top level, and the file it points at is the real hook.
 place packaging/networkmanager/10-mosdns-dhcp-bridge \
 	/etc/NetworkManager/dispatcher.d/no-wait.d/10-mosdns-dhcp-bridge 755
+ln -s no-wait.d/10-mosdns-dhcp-bridge \
+	"$STAGE/etc/NetworkManager/dispatcher.d/10-mosdns-dhcp-bridge"
 
 # The tmpfiles entry, the licence and the pinned reference data.
 place packaging/tmpfiles.d/mosdns-router.conf /usr/lib/tmpfiles.d/mosdns-router.conf 644

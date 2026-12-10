@@ -70,6 +70,8 @@ __all__ = [
     "CommandRunner",
     "Completed",
     "Connection",
+    "DISPATCHER_LINK",
+    "DISPATCHER_PATHS",
     "DISPATCHER_SCRIPT",
     "EXIT_INSTALL_FAILED",
     "EXIT_OK",
@@ -2093,7 +2095,7 @@ BACKUP_MODE_OCTAL = "0600"
 INSTALLER_DIRECTORY_MODE = 0o700
 MARKER_MODE = 0o600
 
-# The one file under /etc this package installs, and the only one an uninstall
+# The two paths under /etc this package installs, and the only ones an uninstall
 # removes. Everything else under /etc belongs to dpkg's conffile machinery or to
 # the operator, and an operator who has edited /etc/mosdns/policy.yaml has edited
 # a file this program must not delete on the way out.
@@ -2101,9 +2103,18 @@ MARKER_MODE = 0o600
 # `no-wait.d` is the directory for a hook that must not block a NetworkManager
 # event, which is the right one for the bridge: it reads NetworkManager's state
 # and rewrites one runtime file, and a blocking hook would hold a DHCP event open
-# for the length of an `nmcli` call. The name is this plan's and it is named once
-# so that "which hook did we install" has one answer.
+# for the length of an `nmcli` call.
+#
+# **But NetworkManager does not scan no-wait.d.** It scans the top level of
+# dispatcher.d, and treats an entry as no-wait only when that entry is a symbolic
+# link whose target's directory resolves to no-wait.d. So the hook itself lives
+# in no-wait.d and DISPATCHER_LINK is the relative link at the top level that
+# NetworkManager actually discovers. A package that installs only the first path
+# is a package whose bridge never runs after a reboot, which is exactly the bug
+# this pair exists to close.
 DISPATCHER_SCRIPT = "/etc/NetworkManager/dispatcher.d/no-wait.d/10-mosdns-dhcp-bridge"
+DISPATCHER_LINK = "/etc/NetworkManager/dispatcher.d/10-mosdns-dhcp-bridge"
+DISPATCHER_PATHS = (DISPATCHER_LINK, DISPATCHER_SCRIPT)
 
 # The schema version of the backup. It is written into the document and checked
 # on the way back in, so a future release that cannot read this shape says so
@@ -5116,10 +5127,18 @@ def _stop_units(run: CommandRunner, units: Sequence[str], notes: List[str]) -> L
 
 
 def _remove_dispatcher(root: Path, notes: List[str]) -> None:
-    """Remove the one file under /etc this package installed, and only that one.
+    """Remove the two paths under /etc this package installed, and only those.
+
+    The pair is the reason this is a loop. NetworkManager discovers scripts at
+    the top level of dispatcher.d, and calls one no-wait only when the top-level
+    entry is a symbolic link into no-wait.d; the hook itself is the file that
+    link points at. Removing only the hook leaves a link NetworkManager still
+    discovers, and removing only the link leaves the hook behind. Each path is
+    judged on its own, so one being replaced by a directory does not stop the
+    other from being removed.
 
     A symbolic link is unlinked rather than followed: the link is the package's
-    file and whatever it points at is not. Anything else at that path -- a
+    file and whatever it points at is not. Anything else at either path -- a
     directory, a socket -- is not a hook and is reported rather than removed,
     because a path this program did not create is the one thing it must not
     destroy on its way out.
@@ -5128,25 +5147,26 @@ def _remove_dispatcher(root: Path, notes: List[str]) -> None:
     operator who has edited /etc/mosdns/policy.yaml owns it: the package's answer
     to that is to leave it for `dpkg` to ask about, not to delete it.
     """
-    path = root / DISPATCHER_SCRIPT.lstrip("/")
-    state = _path_state(path)
-    if state == "absent":
-        return
-    if state not in ("a regular file", "a symbolic link"):
-        notes.append(
-            f"{DISPATCHER_SCRIPT} is {state} rather than a file this package installed, so it was "
-            "left alone"
-        )
-        return
-    try:
-        path.unlink()
-    except OSError as error:
-        notes.append(
-            f"{DISPATCHER_SCRIPT} could not be removed ({error}), so the DHCP bridge is still "
-            "installed and will still run on the next NetworkManager event"
-        )
-        return
-    notes.append(f"removed {DISPATCHER_SCRIPT}, the only file under /etc this package installs")
+    for absolute in DISPATCHER_PATHS:
+        path = root / absolute.lstrip("/")
+        state = _path_state(path)
+        if state == "absent":
+            continue
+        if state not in ("a regular file", "a symbolic link"):
+            notes.append(
+                f"{absolute} is {state} rather than a file this package installed, so it was "
+                "left alone"
+            )
+            continue
+        try:
+            path.unlink()
+        except OSError as error:
+            notes.append(
+                f"{absolute} could not be removed ({error}), so the DHCP bridge is still "
+                "installed and will still run on the next NetworkManager event"
+            )
+            continue
+        notes.append(f"removed {absolute}, one of the two dispatcher paths this package installs")
 
 
 def _purge_state(root: Path) -> None:

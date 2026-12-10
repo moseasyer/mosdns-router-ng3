@@ -72,6 +72,12 @@ MARKER_MODE = 0o600
 CONTROL_LOCK = "/var/lib/mosdns/runtime/control.lock"
 LOCK_MODE = 0o640
 DISPATCHER_SCRIPT = "/etc/NetworkManager/dispatcher.d/no-wait.d/10-mosdns-dhcp-bridge"
+# NetworkManager discovers dispatcher scripts only at the top level of
+# dispatcher.d, and calls one no-wait only when the top-level entry is a link
+# whose target's directory resolves to no-wait.d. The installer therefore owns
+# both paths, and an uninstall has to remove both.
+DISPATCHER_LINK = "/etc/NetworkManager/dispatcher.d/10-mosdns-dhcp-bridge"
+DISPATCHER_PATHS = (DISPATCHER_LINK, DISPATCHER_SCRIPT)
 DISPATCHER_MODE = 0o755
 POLICY_CONFIG = "/etc/mosdns/policy.yaml"
 CONFFILE = "/etc/mosdns/cloudflare.txt"
@@ -418,6 +424,7 @@ class UninstallFixture(unittest.TestCase):
         self.write(FORCE_ECH, "# domains this router forces ECH for\n", mode=0o644)
         self.write(DNS_RECORD_FILE, "profiles: {}\n", mode=0o644)
         self.write(DISPATCHER_SCRIPT, "#!/bin/sh\nexec python3 -m mosdns_dhcp_bridge.cli \"$@\"\n", mode=DISPATCHER_MODE)
+        self.rooted(DISPATCHER_LINK).symlink_to("no-wait.d/10-mosdns-dhcp-bridge")
         self.write(SIBLING_DISPATCHER, "#!/bin/sh\nexit 0\n", mode=DISPATCHER_MODE)
         self.write(SIBLING_DISPATCHER_BLOCKING, "#!/bin/sh\nexit 0\n", mode=DISPATCHER_MODE)
         self.write(CONTROL_LOCK, "", mode=LOCK_MODE)
@@ -1445,16 +1452,21 @@ class UninstallOrderTests(UninstallFixture):
                 f"{command!r} restarts more than this connection",
             )
 
-    def test_it_removes_exactly_the_dispatcher_file_this_plan_installs(self):
+    def test_it_removes_exactly_the_dispatcher_paths_this_plan_installs(self):
         before = self.snapshot()
         self.result = self.run_uninstall()
         self.restored()
         self.assertEqual(
             self.removed_paths(before),
-            [DISPATCHER_SCRIPT.lstrip("/")],
-            "the uninstall removed something other than the hook this plan installs",
+            sorted(path.lstrip("/") for path in DISPATCHER_PATHS),
+            "the uninstall removed something other than the hook and the link that makes "
+            "NetworkManager discover it",
         )
-        self.assertFalse(self.rooted(DISPATCHER_SCRIPT).exists())
+        for path in DISPATCHER_PATHS:
+            self.assertFalse(
+                os.path.lexists(self.rooted(path)),
+                f"{path} is still installed, so NetworkManager can still run the hook",
+            )
         self.assertTrue(self.rooted(SIBLING_DISPATCHER).exists(), "somebody else's no-wait hook was removed")
         self.assertTrue(self.rooted(SIBLING_DISPATCHER_BLOCKING).exists(), "somebody else's blocking hook was removed")
 
@@ -1471,15 +1483,25 @@ class UninstallOrderTests(UninstallFixture):
         )
         self.assertFalse(self.rooted(DISPATCHER_SCRIPT).exists())
 
-    def test_a_dispatcher_path_that_is_a_directory_is_reported_and_not_removed(self):
-        # A directory at the hook's path is not this package's file, and removing
-        # it would be destroying something that belongs to somebody else.
+    def test_a_directory_at_the_hooks_path_is_reported_and_not_removed(self):
+        """The hook itself is the package's to remove; a directory somebody put in
+        its place is not. The top-level link is still the package's own file, so it
+        goes, and the directory is named rather than deleted.
+        """
         self.rooted(DISPATCHER_SCRIPT).unlink()
         self.rooted(DISPATCHER_SCRIPT).mkdir()
         before = self.snapshot()
         self.result = self.run_uninstall()
         self.assertTrue(self.rooted(DISPATCHER_SCRIPT).is_dir(), "a directory at the hook's path was removed")
-        self.assertNothingTouched(before, "a directory at the hook's path was emptied")
+        self.assertFalse(
+            os.path.lexists(self.rooted(DISPATCHER_LINK)),
+            "the top-level link this package installed was left behind",
+        )
+        self.assertEqual(
+            self.removed_paths(before),
+            [DISPATCHER_LINK.lstrip("/")],
+            "the uninstall removed more than its own top-level link",
+        )
         self.assertIn(DISPATCHER_SCRIPT, " ".join(self.result.notes) + " ".join(self.result.refusals) + (self.result.error or ""))
 
     def test_a_dispatcher_file_that_cannot_be_removed_is_reported(self):
@@ -1626,8 +1648,8 @@ class UninstallOrderTests(UninstallFixture):
         )
         self.assertEqual(
             [path for path in self.removed_paths(before)],
-            [DISPATCHER_SCRIPT.lstrip("/")],
-            "an uninstall removed something under /etc besides the hook it installed",
+            sorted(path.lstrip("/") for path in DISPATCHER_PATHS),
+            "an uninstall removed something under /etc besides the hook and its top-level link",
         )
         for relative in (POLICY_CONFIG, FORCE_ECH, DNS_RECORD_FILE):
             self.assertTrue(self.rooted(relative).exists(), f"{relative} is dpkg's and the operator's, not ours")
@@ -1911,7 +1933,7 @@ class PurgeTests(UninstallFixture):
         self.restored()
         self.assertEqual(
             self.removed_paths(before),
-            [DISPATCHER_SCRIPT.lstrip("/")],
+            sorted(path.lstrip("/") for path in DISPATCHER_PATHS),
             "a plain uninstall removed state it was not asked to remove",
         )
         for relative in (CONTROL_LOCK, PREFIX_LIST, RUNTIME_STATE, BACKUP_PATH, MANAGED_BY):
@@ -1969,9 +1991,9 @@ class PurgeTests(UninstallFixture):
             sorted(
                 path
                 for path in before
-                if path == DISPATCHER_SCRIPT.lstrip("/") or purges(path)
+                if path in {p.lstrip("/") for p in DISPATCHER_PATHS} or purges(path)
             ),
-            "a purge removed a path outside the state directory and the hook",
+            "a purge removed a path outside the state directory and the dispatcher paths",
         )
         for relative in (POLICY_CONFIG, CONFFILE, DHCP_STATE_FILE, SIBLING_DISPATCHER):
             self.assertTrue(self.rooted(relative).exists(), f"{relative} is not this package's to delete")
@@ -2007,7 +2029,7 @@ class PurgeTests(UninstallFixture):
         )
         self.assertEqual(
             self.removed_paths(before),
-            [DISPATCHER_SCRIPT.lstrip("/")],
+            sorted(path.lstrip("/") for path in DISPATCHER_PATHS),
             "a refused purge removed a path the uninstall did not already remove",
         )
 
@@ -2083,9 +2105,9 @@ class UnitOwnershipTests(UninstallFixture):
         )
         self.assertEqual(
             self.removed_paths(before),
-            [DISPATCHER_SCRIPT.lstrip("/")],
-            "a unit this program would not stop stopped the uninstall short, and the hook is "
-            "still there",
+            sorted(path.lstrip("/") for path in DISPATCHER_PATHS),
+            "a unit this program would not stop stopped the uninstall short, and the dispatcher "
+            "paths are still there",
         )
 
     def test_a_unit_that_answers_is_stopped(self):
@@ -2767,11 +2789,12 @@ class NeverAppliedRemovalTests(UninstallFixture):
             [command for command in self.commands if command[:2] == MODIFY],
             "a removal with nothing to restore wrote to the connection anyway",
         )
-        self.assertNotIn(DISPATCHER_SCRIPT, self.snapshot())
+        for path in DISPATCHER_PATHS:
+            self.assertNotIn(path, self.snapshot())
         self.assertEqual(
             sorted(set(before) - set(self.snapshot())),
-            [DISPATCHER_SCRIPT.lstrip("/")],
-            "the removal removed something other than the one file under /etc this package installs",
+            sorted(path.lstrip("/") for path in DISPATCHER_PATHS),
+            "the removal removed something other than the dispatcher paths this package installs",
         )
         # And the sentence that matters, because this is the one place in the
         # program that removes a machine's resolver WITHOUT the record that says
@@ -2826,12 +2849,13 @@ class NeverAppliedRemovalTests(UninstallFixture):
 class SourceScanTests(unittest.TestCase):
     """What the module is allowed to name, read from its own source."""
 
-    def test_the_module_names_only_this_plans_dispatcher_file(self):
+    def test_the_module_names_only_this_plans_dispatcher_paths(self):
         named = set(re.findall(r"/etc/NetworkManager/dispatcher\.d/[A-Za-z0-9._/-]+", SOURCE))
+        expected = set(DISPATCHER_PATHS)
         self.assertEqual(
             named,
-            {DISPATCHER_SCRIPT},
-            f"the module names a dispatcher file this plan does not install: {sorted(named - {DISPATCHER_SCRIPT})}",
+            expected,
+            f"the module names a dispatcher path this plan does not install: {sorted(named - expected)}",
         )
 
     def test_the_dispatcher_scan_fires_on_another_hook(self):

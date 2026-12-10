@@ -44,20 +44,30 @@ purge)
 	elif [ -d /var/lib/mosdns ]; then
 		rm -rf /var/lib/mosdns
 		echo "postrm: /var/lib/mosdns and everything in it has been removed. The only" >&2
-		echo "postrm: other file under /etc this package installs is its NetworkManager" >&2
-		echo "postrm: dispatcher hook, which is removed below. The conffiles are dpkg's" >&2
-		echo "postrm: and it has already asked about the ones that had changed." >&2
+		echo "postrm: other paths under /etc this package installs are its NetworkManager" >&2
+		echo "postrm: dispatcher hook and the link that makes it discoverable; both are" >&2
+		echo "postrm: removed below. The conffiles are dpkg's and it has already asked" >&2
+		echo "postrm: about the ones that had changed." >&2
 	fi
-	# The installer is gone, so it cannot remove the one file under /etc this
-	# package installed. A removal whose uninstaller could not read the machine
-	# would have left it, and it is a hook that would run on the next NetworkManager
-	# event and try to publish into a state directory that no longer exists.
-	hook=/etc/NetworkManager/dispatcher.d/no-wait.d/10-mosdns-dhcp-bridge
-	if [ -e "$hook" ] || [ -L "$hook" ]; then
-		echo "postrm: removing $hook, which is still installed and would run on the next" >&2
-		echo "postrm: NetworkManager event against a state directory that is gone." >&2
-		rm -f "$hook"
-	fi
+	# The installer is gone, so it cannot remove the two paths under /etc this
+	# package installed: the hook and the top-level link NetworkManager discovers.
+	# A removal whose uninstaller could not read the machine would have left them,
+	# and the hook would run on the next NetworkManager event and try to publish
+	# into a state directory that no longer exists.
+	#
+	# The link goes FIRST, while it still resolves, and the loop checks `-L` as
+	# well as `-e`: once the hook is gone the top-level entry is a dangling link
+	# that `-e` follows and calls absent, though the link itself is still there.
+	for hook in \
+		/etc/NetworkManager/dispatcher.d/10-mosdns-dhcp-bridge \
+		/etc/NetworkManager/dispatcher.d/no-wait.d/10-mosdns-dhcp-bridge
+	do
+		if [ -e "$hook" ] || [ -L "$hook" ]; then
+			echo "postrm: removing $hook, which is still installed and would run on the next" >&2
+			echo "postrm: NetworkManager event against a state directory that is gone." >&2
+			rm -f "$hook"
+		fi
+	done
 	# The bridge's bytecode cache, and it is here for the same three conditions and
 	# one more reason: dpkg owns every file this package lists, and `__pycache__` is
 	# not one of them. Python writes it beside the bridge module the first time

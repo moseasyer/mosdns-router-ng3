@@ -89,6 +89,12 @@ INSTALLER_SCRIPT = BINARY_DIRECTORY + "/mosdns_installer.py"
 BRIDGE_PACKAGE = BINARY_DIRECTORY + "/mosdns_dhcp_bridge"
 BRIDGE_MODULES = ("__init__.py", "cli.py", "collect.py", "publish.py")
 DISPATCHER_SCRIPT = "/etc/NetworkManager/dispatcher.d/no-wait.d/10-mosdns-dhcp-bridge"
+# NetworkManager discovers dispatcher scripts by reading the TOP LEVEL of
+# dispatcher.d and no other directory. A script is run without waiting only when
+# that top-level entry is a symbolic link whose target's directory resolves to
+# no-wait.d. So the package needs both: the hook itself in no-wait.d, and this
+# link where NetworkManager looks.
+DISPATCHER_LINK = "/etc/NetworkManager/dispatcher.d/10-mosdns-dhcp-bridge"
 UNIT_DIRECTORY = "/usr/lib/systemd/system"
 TMPFILES_PATH = "/usr/lib/tmpfiles.d/mosdns-router.conf"
 DOC_DIRECTORY = "/usr/share/doc/mosdns-router"
@@ -204,7 +210,7 @@ ALLOWED_PREFIXES = (
     BINARY_DIRECTORY + "/",
     UNIT_DIRECTORY + "/",
     CONFIG_DIRECTORY + "/",
-    "/etc/NetworkManager/dispatcher.d/no-wait.d/",
+    "/etc/NetworkManager/dispatcher.d/",
     "/usr/lib/tmpfiles.d/",
     DOC_DIRECTORY + "/",
     DATA_DIRECTORY + "/",
@@ -1135,9 +1141,14 @@ class purged_sandbox:
         else:
             (bridge / "__pycache__").mkdir()
             (bridge / "__pycache__/publish.cpython-311.pyc").write_bytes(b"\x00pyc")
-        hook = root / "etc/NetworkManager/dispatcher.d/no-wait.d"
+        dispatcher = root / "etc/NetworkManager/dispatcher.d"
+        hook = dispatcher / "no-wait.d"
         hook.mkdir(parents=True)
         (hook / "10-mosdns-dhcp-bridge").write_text("#!/bin/sh\n", encoding="utf-8")
+        # What the package installs so NetworkManager can find the hook at all: a
+        # relative link at the top level into no-wait.d. A purge has to remove
+        # this too, or it leaves a dangling entry NetworkManager still discovers.
+        (dispatcher / "10-mosdns-dhcp-bridge").symlink_to("no-wait.d/10-mosdns-dhcp-bridge")
 
         script = root / "postrm"
         script.write_text(_rooted(SCRIPTS["postrm"].read_text(), str(root)), encoding="utf-8")
@@ -4730,6 +4741,23 @@ class MaintainerScriptTests(_Staged):
                 "the emptied bridge directory survives a purge",
             )
 
+    def test_a_purge_removes_the_dispatcher_hook_and_the_link_that_makes_it_discoverable(self):
+        """Both paths, because NetworkManager only sees the top-level link and the
+        link is only useful while the hook it points at exists. A purge that left
+        either one leaves a hook that runs on the next NetworkManager event against
+        a state directory that is gone."""
+        with purged_sandbox(accounts=(), running=(), foreign=()) as purge:
+            self.assertEqual(
+                purge.returncode, 0, f"purge failed: {purge.stdout}{purge.stderr}"
+            )
+            for path in (DISPATCHER_LINK, DISPATCHER_SCRIPT):
+                installed = purge.root / path.lstrip("/")
+                self.assertFalse(
+                    os.path.lexists(installed),
+                    f"a purge left {path} on the machine, where NetworkManager would still "
+                    "discover and run it",
+                )
+
     def test_a_purge_leaves_a_bytecode_cache_that_is_a_symbolic_link(self):
         """The same three conditions as the state directory, applied to a path the
         bridge may have been replaced with. A symlink is not followed, only a
@@ -5746,6 +5774,55 @@ class InstalledProgramsTests(_Staged):
         self.assertIn(
             "no-wait.d", DISPATCHER_SCRIPT,
             "the installed path is the blocking one",
+        )
+
+    def test_networkmanager_finds_the_hook_at_the_top_level_and_runs_it_without_waiting(self):
+        """NetworkManager discovers only dispatcher.d's top level, and treats a
+        symlink into no-wait.d as no-wait. A hook placed directly in no-wait.d is
+        never discovered, which is why a reboot lost the DHCP generation: the
+        package installed the file in the directory NetworkManager does not scan.
+        """
+        link = self.entry(DISPATCHER_LINK)
+        self.assertIsNotNone(
+            link,
+            f"{DISPATCHER_LINK} is not installed, so NetworkManager never discovers "
+            "the hook and no DHCP generation is published after a reboot",
+        )
+        self.assertEqual(
+            link[1], "symlink",
+            f"{DISPATCHER_LINK} is a {link[1]}, not the symbolic link NetworkManager "
+            "follows to decide the hook is a no-wait script",
+        )
+        staged = Path(self.root)
+        target = os.readlink(staged / DISPATCHER_LINK.lstrip("/"))
+        self.assertEqual(
+            target, "no-wait.d/10-mosdns-dhcp-bridge",
+            "the top-level hook is not the relative link into no-wait.d that NetworkManager "
+            "reads as a no-wait script",
+        )
+        self.assertEqual(
+            (staged / DISPATCHER_LINK.lstrip("/")).resolve(),
+            (staged / DISPATCHER_SCRIPT.lstrip("/")).resolve(),
+            "the link NetworkManager discovers does not resolve to the installed hook",
+        )
+        self.assertInstalledFile(DISPATCHER_SCRIPT, 0o755)
+        # The rule as NetworkManager applies it, read against this tree: a
+        # top-level entry that is a regular file waits, and one that is a link
+        # whose real directory is no-wait.d does not. The hook has to be in the
+        # second set or it is not run at all after a boot.
+        top = staged / "etc/NetworkManager/dispatcher.d"
+        discovered = {}
+        for entry in top.iterdir():
+            if not entry.is_file():
+                continue
+            if entry.is_symlink() and entry.resolve().parent.name == "no-wait.d":
+                discovered[entry.name] = "no-wait"
+            else:
+                discovered[entry.name] = "wait"
+        self.assertEqual(
+            discovered.get("10-mosdns-dhcp-bridge"), "no-wait",
+            f"NetworkManager would not run {DISPATCHER_LINK} as a no-wait script; "
+            f"the top level it discovers holds {discovered}",
         )
 
     def test_the_bridge_is_installed_where_the_hook_can_import_it(self):

@@ -1846,9 +1846,19 @@ class SystemdAnalyzeTests(unittest.TestCase):
         # only cure would be deleting the directive -- which is a package-completeness
         # question deciding a unit-validity one. This is the proof that the stub is
         # what changes the verdict, in both directions, on the same unit.
+        #
+        # The page name is deliberately NOT the page this package installs. With
+        # man:mosdns-router(8), the control depended on the build host not having
+        # the package installed: on a machine that does, systemd-analyze finds the
+        # page and the "without the stub" run succeeds, so the control fails for
+        # the ordinary reason that a developer has installed what they are
+        # building. The stub behaves the same for any missing page, and a name
+        # this package does not install makes the control independent of host
+        # state while still exercising the same systemd-analyze code path.
         self._require_analyze()
         documented = (
-            "[Unit]\nDescription=x\nDocumentation=man:mosdns-router(8)\n\n[Service]\n"
+            "[Unit]\nDescription=x\n"
+            "Documentation=man:mosdns-router-man-stub-fixture(8)\n\n[Service]\n"
             "Type=oneshot\nExecStart=/bin/true\n"
         )
         with tempfile.TemporaryDirectory() as raw:
@@ -1876,7 +1886,9 @@ class SystemdAnalyzeTests(unittest.TestCase):
             "what the shipped units are relying on and the claim in the harness docstring "
             "is wrong",
         )
-        self.assertIn("man mosdns-router(8)", without.stdout + without.stderr)
+        self.assertIn(
+            "man mosdns-router-man-stub-fixture(8)", without.stdout + without.stderr
+        )
         self.assertEqual(
             with_man.returncode,
             0,
