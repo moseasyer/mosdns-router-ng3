@@ -24,6 +24,17 @@
 #
 # So this workflow's only outputs are a run and a zip. It creates no tag, no
 # Release, and nothing outside its own run.
+#
+# WHAT MAKES THE ZIP VERIFIABLE: after the package passes its assertions, this
+# workflow signs a SLSA build provenance attestation for the .deb with
+# actions/attest. The signature is made with a short-lived Sigstore certificate
+# issued from this run's OIDC identity, and the attestation is stored in this
+# repository's attestation store. A user can therefore run `gh attestation verify`
+# on the downloaded file and learn, cryptographically, which workflow, commit and
+# runner produced it -- not merely what the release notes say. `SHA256SUMS` is
+# published beside the package for the conventional checksum check. The two do
+# different jobs: the checksum catches a damaged download, the attestation catches
+# a replaced file.
 
 name: build-deb
 
@@ -34,9 +45,18 @@ on:
   workflow_dispatch:
 
 permissions:
-  # Read is all a build needs. `contents: write` moved to publish-release.yml, which
-  # is the only thing here that should be able to create a tag or a Release.
+  # Read is all a build needs to check out and build. `contents: write` moved to
+  # publish-release.yml, which is the only thing here that should be able to create
+  # a tag or a Release.
   contents: read
+  # actions/attest needs to mint an OIDC token, store the signed statement in this
+  # repository's attestation store, and record the subject as artifact metadata.
+  # These are the permissions the action documents; without `id-token` it cannot
+  # obtain a signing certificate, and without `attestations` it cannot upload what
+  # it signed.
+  id-token: write
+  attestations: write
+  artifact-metadata: write
 
 jobs:
   deb:
@@ -176,13 +196,33 @@ jobs:
           sha256sum "$deb"
           dpkg-deb --info "$deb" | sed -n '1,12p'
 
-      - name: the package, as an artifact
+      - name: the checksum a downloader can check
+        # The file is published beside the .deb, so the digest line names the
+        # package WITHOUT a `build/` prefix: `sha256sum -c SHA256SUMS` has to work
+        # in the directory a user downloaded into, which is not this checkout.
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^PACKAGE_VERSION=//p' scripts/build-deb.sh)
+          deb="build/mosdns-router_${version}_amd64.deb"
+          (cd build && sha256sum "$(basename "$deb")" > SHA256SUMS)
+          cat build/SHA256SUMS
+
+      - name: the build signs what it built
+        # Build provenance, not a checksum in a note. `subject-path` points at the
+        # package that just passed scripts/assert-deb.sh; actions/attest turns its
+        # digest, this workflow's identity and this commit into a signed statement
+        # that `gh attestation verify` can check without trusting this repository's
+        # release page. No `predicate` is supplied, so the action's default SLSA
+        # provenance predicate is what gets signed.
+        uses: actions/attest@v4
+        with:
+          subject-path: build/*.deb
+
+      - name: the package and its checksum, as an artifact
         uses: actions/upload-artifact@v7
         with:
           name: mosdns-router-deb
-          path: build/*.deb
+          path: |
+            build/*.deb
+            build/SHA256SUMS
           if-no-files-found: error
-
-      # Runs LAST, so the assertions above gate it: a release is the one artifact
-      # somebody installs without reading a log, and it must not exist for a build
-      # whose version, conffiles or loopback assertions failed.

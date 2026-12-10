@@ -49,6 +49,36 @@ backs up the active NetworkManager connection and points the machine at
 `127.0.0.1` only after the local resolver has answered a real query. Uninstall
 restores what the install recorded.
 
+### Verifying a release
+
+The `.deb` is built by the `build-deb` workflow on GitHub-hosted runners. Each
+build signs a SLSA build provenance attestation for the package, and each release
+is immutable and carries a GitHub release attestation plus a `SHA256SUMS` file.
+Download the `.deb` and `SHA256SUMS` from the release page, then check them with
+the [GitHub CLI](https://cli.github.com/) (2.81 or newer):
+
+```sh
+repo=moseasyer/mosdns-router-ng3
+tag=v0.5.2
+deb=mosdns-router_0.5.2_amd64.deb
+
+gh release verify "$tag" --repo "$repo"
+gh release verify-asset "$tag" "$deb" --repo "$repo"
+gh attestation verify "$deb" \
+  --repo "$repo" \
+  --signer-workflow "$repo/.github/workflows/build-deb.yml" \
+  --source-ref refs/heads/master \
+  --deny-self-hosted-runners
+sha256sum -c SHA256SUMS
+```
+
+`gh release verify` proves the tag and assets are the ones GitHub recorded for the
+release. `gh attestation verify` proves the package was built by this repository's
+`build-deb` workflow on a GitHub-hosted runner; add
+`--source-digest <commit>` (the `Built from` value in the release notes) to pin the
+source commit explicitly. `sha256sum -c` catches a damaged download. If any check
+fails, do not install the file.
+
 See `man 8 mosdns-router`, `man 1 mosdns-cdnctl`, and the comments in
 `/etc/mosdns/policy.yaml` and `/etc/mosdns/force-ech-domains.txt` for the
 operator-facing details, including the force-ECH exact and subdomain forms.

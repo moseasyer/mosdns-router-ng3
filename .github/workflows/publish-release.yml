@@ -35,19 +35,19 @@ on:
         required: true
         type: string
 
-# `contents: write`, and nothing else, at the WORKFLOW level -- which is the exact
-# shape of the one run whose GITHUB_TOKEN did create a release (build-deb.yml at
-# 3746e2f). Two other shapes were tried against this repository's token and both were
-# refused with `403 Resource not accessible by integration` on the releases API while
-# the same token could READ that list: a workflow-level block with `contents: write`
-# plus `actions: read`, and a job-level `contents: write` with no workflow-level block.
+# `contents: write` at the WORKFLOW level is the exact shape of the one run whose
+# GITHUB_TOKEN did create a release (build-deb.yml at 3746e2f). Two other shapes were
+# tried against this repository's token and both were refused with
+# `403 Resource not accessible by integration` on the releases API while the same
+# token could READ that list: a workflow-level block with `contents: write` plus
+# `actions: read`, and a job-level `contents: write` with no workflow-level block.
 # Both were reasonable and neither worked, so this matches what is known to have
 # worked rather than what reads best.
 #
 # The `fetch` job narrows itself at job level, which is how the download scope is kept
 # out of the job that creates a tag: a job-level block REPLACES the workflow-level one,
 # so naming only `contents: read` and `actions: read` there leaves the publishing job
-# with the write above and nothing else.
+# with the write above, plus the one extra read it needs for attestations.
 permissions:
   contents: write
 
@@ -59,8 +59,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    outputs:
-      revision: ${{ steps.read.outputs.revision }}
     steps:
       - name: the source, and its tags
         uses: actions/checkout@v5
@@ -83,7 +81,17 @@ jobs:
             echo "build uploads nothing to promote." >&2
             exit 1
           fi
-          find pkg -name '*.deb' -type f
+          deb=$(find pkg -name '*.deb' -type f | head -1)
+          sums=$(find pkg -name SHA256SUMS -type f | head -1)
+          test -n "$deb" && test -n "$sums" || {
+            echo "The artifact must contain one .deb and its SHA256SUMS; it contains:" >&2
+            find pkg -type f >&2
+            exit 1
+          }
+          # The checksum is checked here, before the bytes are handed to another
+          # job, so a truncated or mixed-up artifact is caught at the boundary.
+          (cd "$(dirname "$sums")" && sha256sum -c SHA256SUMS)
+          find pkg -type f
 
       - name: re-upload it as this run's own artifact
         # The next job cannot read another run's artifacts -- that is `actions: read`
@@ -94,7 +102,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: fetched
-          path: pkg/*.deb
+          path: |
+            pkg/*.deb
+            pkg/SHA256SUMS
           if-no-files-found: error
 
   publish:
@@ -104,6 +114,10 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      # `gh attestation verify` reads the attestation this repository's build run
+      # stored. Without this, a job-level permission block sets every unnamed
+      # permission to none and the API read is refused.
+      attestations: read
     steps:
       - name: the source, and its tags
         uses: actions/checkout@v5
@@ -124,10 +138,45 @@ jobs:
         run: |
           set -euo pipefail
           deb=$(find pkg -name '*.deb' -type f | head -1)
-          test -n "$deb"
+          sums=$(find pkg -name SHA256SUMS -type f | head -1)
+          test -n "$deb" && test -n "$sums"
           sh scripts/assert-deb.sh "$deb"
+          (cd "$(dirname "$sums")" && sha256sum -c SHA256SUMS)
           sha256sum "$deb"
           dpkg-deb --info "$deb" | sed -n '1,12p'
+
+      - name: the bytes carry a provenance attestation from this build
+        # A release is the one artifact somebody installs without reading a log.
+        # Refusing to publish bytes that have no attestation is what makes the
+        # verification command in the notes a fact about this file rather than a
+        # promise about the process. The checks are deliberately narrow:
+        #
+        #   --signer-workflow       this repository's build-deb.yml, not any
+        #                           workflow in any repository that happens to be
+        #                           able to sign something.
+        #   --source-digest         the commit recorded in the package's own
+        #                           BUILD-MANIFEST, so the attestation is about
+        #                           this source and not merely this filename.
+        #   --source-ref            the build ran from the branch the release is
+        #                           published from.
+        #   --deny-self-hosted-runners
+        #                           a provenance statement from an unknown machine
+        #                           is not the claim this project makes.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          deb=$(find pkg -name '*.deb' -type f | head -1)
+          test -n "$deb"
+          rev=$(sh scripts/assert-deb.sh "$deb" | tail -1)
+          test -n "$rev"
+          gh attestation verify "$deb" \
+            --repo "$REPO" \
+            --signer-workflow "$REPO/.github/workflows/build-deb.yml" \
+            --source-digest "$rev" \
+            --source-ref refs/heads/master \
+            --deny-self-hosted-runners
 
       - name: publish it, or refuse to
         # EVERY variable the notes template interpolates has to be here. `env:` is
@@ -150,10 +199,11 @@ jobs:
         run: |
           set -euo pipefail
           deb=$(find pkg -name '*.deb' -type f | head -1)
+          sums=$(find pkg -name SHA256SUMS -type f | head -1)
           want=$(sed -n 's/^PACKAGE_VERSION=//p' scripts/build-deb.sh)
           sha=$(sha256sum "$deb" | cut -d' ' -f1)
           rev=$(sh scripts/assert-deb.sh "$deb" | tail -1)
-          test -n "$rev" -a -n "$sha" -a -n "$want"
+          test -n "$rev" -a -n "$sha" -a -n "$want" -a -n "$sums"
 
           # The tag and the package version are one fact, not two conventions that
           # happen to agree. A release tagged v0.2.1 carrying a package whose control
@@ -239,6 +289,33 @@ jobs:
           build produces different bytes -- \`BUILD_TIME\` goes into the linker -- so
           compare against the notes, never against an older build of the same commit.
 
+          ### Verifying these bytes
+
+          GitHub built this package in the run named above, on a GitHub-hosted
+          runner. The build signed a SLSA provenance attestation for the \`.deb\` and
+          stored it in this repository's attestation store; this release is also
+          immutable, so GitHub locks its tag and assets and issues a release
+          attestation. Those attestations, not these notes and not \`SHA256SUMS\`, are
+          the trust root. With \`gh\` 2.81 or newer:
+
+              gh release verify ${TAG} --repo ${REPO}
+              gh release verify-asset ${TAG} mosdns-router_${want}_amd64.deb --repo ${REPO}
+
+              gh attestation verify mosdns-router_${want}_amd64.deb \\
+                --repo ${REPO} \\
+                --signer-workflow ${REPO}/.github/workflows/build-deb.yml \\
+                --source-digest ${rev} \\
+                --source-ref refs/heads/master \\
+                --deny-self-hosted-runners
+
+              sha256sum -c SHA256SUMS
+
+          The first two commands prove that the release's tag and assets are the
+          ones GitHub recorded. The third proves that the package was built by this
+          repository's \`build-deb\` workflow from commit \`${rev}\`, on a runner this
+          repository does not control. The last catches a damaged download. If any
+          of them fails, do not install the file.
+
           ### Before installing it
 
           This package takes the machine's DNS over: it points NetworkManager at
@@ -269,24 +346,78 @@ jobs:
           notes=$(printf '%s\n' "$notes" | sed 's/^          //')
 
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            # Same immutability rule as before, on the same reasoning: a Release is
-            # fixed per commit. Re-publishing the same commit would replace the asset
-            # with different bytes and leave these notes quoting a file that is gone,
-            # and a checksum that stops matching is worse than no checksum.
+            # A Release is fixed per commit. Re-publishing the same commit would
+            # replace the asset with different bytes and leave these notes quoting a
+            # file that is gone, and a checksum that stops matching is worse than no
+            # checksum. This repository now enables immutable releases, so the API
+            # would refuse the replacement anyway; refusing here says why.
             existing=$(gh release view "$TAG" --repo "$REPO" --json body --jq '.body' \
               | sed -n 's/^| Built from | `\([0-9a-f]*\)` |$/\1/p' | head -1)
             if [ "$existing" = "$rev" ]; then
               echo "Release ${TAG} already publishes ${rev:0:12}; nothing to do."
+              # A release that predates SHA256SUMS (or lost it) cannot be completed
+              # after publication once it is immutable. Say that rather than
+              # reporting a no-op that leaves users without the checksum.
+              names=$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')
+              for asset in "$(basename "$deb")" SHA256SUMS; do
+                if ! printf '%s\n' "$names" | grep -qx -- "$asset"; then
+                  echo "Release ${TAG} exists but has no ${asset}." >&2
+                  echo "An immutable release cannot gain assets after publication;" >&2
+                  echo "this release cannot be made complete under this tag." >&2
+                  exit 1
+                fi
+              done
             else
-              echo "Release ${TAG} publishes ${existing:-an unknown commit}; replacing asset AND notes."
-              gh release upload "$TAG" "$deb" --repo "$REPO" --clobber
-              gh release edit "$TAG" --repo "$REPO" --notes "$notes"
+              echo "Release ${TAG} publishes ${existing:-an unknown commit}, and this" >&2
+              echo "package was built from ${rev}. Refusing to replace it: a release" >&2
+              echo "is a claim about one commit, and releases in this repository are" >&2
+              echo "immutable. Use a new tag, or promote the build of ${existing}." >&2
+              exit 1
             fi
           else
-            gh release create "$TAG" "$deb" --repo "$REPO" --target "$rev" \
+            # Draft -> attach every asset -> publish. The draft step is required by
+            # immutable releases: assets cannot be added after publication, and the
+            # release attestation is issued at publication, so the release must have
+            # both files before it becomes immutable.
+            gh release create "$TAG" --draft --repo "$REPO" --target "$rev" \
               --title "mosdns-router ${want}" --notes "$notes"
+            # `--clobber` is safe here and only here: this is a draft, so a retry
+            # after a partial upload may replace its own assets. Nothing published is
+            # ever clobbered -- the branch above refuses that.
+            gh release upload "$TAG" "$deb" "$sums" --repo "$REPO" --clobber
+            gh release edit "$TAG" --draft=false --repo "$REPO"
           fi
 
           echo "--- ${TAG}"
           gh release view "$TAG" --repo "$REPO" --json url --jq '.url'
           echo "download: https://github.com/${REPO}/releases/download/${TAG}/$(basename "$deb")"
+          echo "checksums: https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS"
+
+      - name: GitHub locked the release and signed it
+        # Publishing an immutable release makes GitHub issue a release attestation
+        # covering the tag and every asset. Verify it here, and verify the asset we
+        # just published against it, so a release that users are told to check is a
+        # release this workflow has checked first. The attestation is created at
+        # publication and can take a few seconds to become readable; poll rather
+        # than fail on the first miss, but never report success without a check.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 12); do
+            if gh release verify "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+              break
+            fi
+            if [ "$attempt" -eq 12 ]; then
+              echo "The release attestation did not verify after two minutes." >&2
+              gh release verify "$TAG" --repo "$REPO"
+              exit 1
+            fi
+            sleep 10
+          done
+          deb=$(find pkg -name '*.deb' -type f | head -1)
+          test -n "$deb"
+          gh release verify "$TAG" --repo "$REPO"
+          gh release verify-asset "$TAG" "$deb" --repo "$REPO"
