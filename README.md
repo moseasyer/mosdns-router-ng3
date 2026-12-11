@@ -59,8 +59,8 @@ the [GitHub CLI](https://cli.github.com/) (2.81 or newer):
 
 ```sh
 repo=moseasyer/mosdns-router-ng3
-tag=v0.5.2
-deb=mosdns-router_0.5.2_amd64.deb
+tag=v0.5.3
+deb=mosdns-router_0.5.3_amd64.deb
 
 gh release verify "$tag" --repo "$repo"
 gh release verify-asset "$tag" "$deb" --repo "$repo"

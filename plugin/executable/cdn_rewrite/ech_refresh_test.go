@@ -33,13 +33,13 @@ package cdn_rewrite
 //     was failing closed -- which is precisely the document the shipped
 //     force-ech-domains.txt tells an operator to read.
 //
-// The rotation shape is in here too, because it is what makes NINE sources
-// possible at all. The rotation position advances once per ATTEMPT (ech_provider.go
-// fetch), so a ticker that asked exactly one source per tick would walk nine
-// sources in 45 minutes -- and with a 15-20 minute grace, the key would die
-// before the rotation ever reached a source that answers. MEASURED: the nine
-// shipped sources all publish the byte-identical ECHConfigList
-// (sha256:336cc2eb9ee1f248…, public_name cloudflare-ech.com) across five distinct
+// The rotation shape is in here too, because it is what makes a source list longer
+// than the grace usable at all. The rotation position advances once per ATTEMPT
+// (ech_provider.go fetch), so a ticker that asked exactly one source per tick would
+// walk four sources in twenty minutes -- and with a ten-minute grace, the key would
+// die before the rotation ever reached a source that answers. MEASURED on
+// 2026-12-11: the four shipped sources all publish the byte-identical ECHConfigList
+// (sha256:4b32e1af971171fc…, public_name cloudflare-ech.com) across four distinct
 // DNS zones, so redundancy against one zone dropping ECH is the property that
 // matters and it is entirely a property of the SOURCE LIST.
 //
@@ -155,12 +155,12 @@ func TestTheKeyIsRefreshedWithNoClientQueryAtAll(t *testing.T) {
 	}
 }
 
-// TestOneTickAsksSuccessiveSourcesUntilOneAnswers is what makes nine sources
-// possible at all.
+// TestOneTickAsksSuccessiveSourcesUntilOneAnswers is what makes a source list
+// longer than the grace usable at all.
 //
 // The rotation position advances once per attempt, so a ticker that asked one
-// source per tick would walk nine sources in 45 minutes -- and the grace is 15 to
-// 20. With the first two sources answering nothing, the tick must reach the third
+// source per tick would walk four sources in twenty minutes -- and the grace is
+// ten. With the first two sources answering nothing, the tick must reach the third
 // WITHIN THE SAME TICK rather than at the next one.
 func TestOneTickAsksSuccessiveSourcesUntilOneAnswers(t *testing.T) {
 	sources := []string{echSourceFirst, echSourceSecond, echSourceThird}
@@ -207,8 +207,8 @@ func TestOneTickAsksSuccessiveSourcesUntilOneAnswers(t *testing.T) {
 	// Every source before the third was asked INSIDE that one tick.
 	if asked := len(fake.asked()); asked != len(sources) {
 		t.Fatalf("one tick asked %d sources, want %d: a tick that asks one source and waits five "+
-			"minutes for the next walks a nine-source list in 45 minutes, and the grace is fifteen to "+
-			"twenty, so the key dies before the rotation reaches a source that answers",
+			"minutes for the next walks a four-source list in twenty minutes, and the grace is ten, "+
+			"so the key dies before the rotation reaches a source that answers",
 			asked, len(sources))
 	}
 	key, err := provider.Config(t.Context())

@@ -18,39 +18,48 @@ const (
 	// hours and forty minutes more.
 	//
 	// The rotation makes this grace nearly unnecessary, and that is the better
-	// argument for it: with three sources and a five-minute cadence, one failed
-	// fetch is survived by the next interval landing on a DIFFERENT source. The
-	// grace only has to cover the round-robin period, not the upstream's whole
+	// argument for it: with interchangeable sources and a five-minute cadence, one
+	// failed fetch is survived by the next tick asking a DIFFERENT source, and
+	// refreshTick asks successive sources inside that tick rather than waiting for
+	// the next one. The grace only has to cover that retry, not the upstream's whole
 	// validity window -- which is why it is two intervals and not a number anyone
 	// has to look up.
 	echStaleGraceSeconds = 600
 )
 
-// echDefaultSources are the nine domains the ECH key is fetched from.
+// echDefaultSources are the four domains the ECH key is fetched from.
 //
-// **All nine were MEASURED on 2026-10-03 to publish a byte-identical
-// ECHConfigList** -- sha256 of the base64 payload 336cc2eb9ee1f248..., public_name
+// **All four were MEASURED on 2026-12-11 to publish a byte-identical
+// ECHConfigList** -- sha256 4b32e1af971171fc..., config_id 0x47, public_name
 // cloudflare-ech.com for every one of them -- and that is what makes rotating
 // between them safe: the key does not change, so which domain answered is not a fact
-// a client can observe, and the public_name refusal in ech_provider never fires.
+// a client can observe.
 //
-// **The list is spread over FIVE DISTINCT DNS ZONES, and the spread is the point
+// **The five encryptedsni.com names that used to be here were removed on
+// 2026-12-11, because they were NOT interchangeable with these four.** They publish
+// under the same public_name cloudflare-ech.com and a different ECHConfigList:
+// config_id 0xf0, different HPKE public-key bytes, sha256 71a22bc3ef3c5375.... A
+// public name is not the key -- a client encrypts to the bytes in the list -- so
+// serving whichever group the rotation happened to reach sends clients to a key the
+// other group does not publish. ech_provider.fetch now refuses a replacement whose
+// ECHConfigList bytes differ from the held key while that key is inside its grace,
+// so a list mixing the two groups would spend most of the rotation refused rather
+// than refreshing the key. No other measured name agreed with these four.
+//
+// **The list is spread over FOUR DISTINCT DNS ZONES, and the spread is the point
 // rather than a decoration.** ECH is enabled per zone, not per platform: a zone
-// dropping it is one edit, and a list made of nine hostnames inside one zone would
-// lose all nine at the same instant. So the five zones here are
-// cloudflare-ech.com, crypto.cloudflare.com, discordapp.com, cdn.discordapp.com
-// and encryptedsni.com, and the remaining four entries are additional paths inside
-// the zone that was measured to have it enabled throughout (every subdomain of
-// encryptedsni.com tried returned an ech parameter).
+// dropping it is one edit, and a list made of four hostnames inside one zone would
+// lose all four at the same instant. So the four zones here are cloudflare-ech.com,
+// crypto.cloudflare.com, discordapp.com and cdn.discordapp.com.
 //
 // **A source that stops publishing an ech parameter costs nothing, and the reason
 // is in ech_provider.refreshTick.** A tick asks successive sources until one of
 // them ANSWERS rather than asking one and waiting for the next tick, because the
-// rotation position advances once per attempt and the grace is fifteen to twenty
-// minutes: a refresher that asked exactly one source per tick would walk nine
-// sources in 45 minutes and the key would die before the rotation reached a source
-// that answers. That is what makes a list this long survivable, and it is also why
-// the number of sources does not change how often a source is asked.
+// rotation position advances once per attempt and the grace is ten minutes: a
+// refresher that asked exactly one source per tick would walk four sources in
+// twenty minutes and the key would die before the rotation reached a source that
+// answers. That is what makes a list longer than the grace survivable, and it is
+// also why the number of sources does not change how often a source is asked.
 //
 // Two domains measured to publish an ECHConfigList are NOT here and must not be
 // added. `defo.ie` publishes one whose public_name is cover.defo.ie, which is not
@@ -61,25 +70,18 @@ const (
 // **And a domain measured NOT to publish one must not be added either**, which is
 // most of Cloudflare: cloudflare.com, www, developers, cdnjs, blog, dash, support,
 // cloudflare-dns and cdn.cloudflare.com all return a NOERROR HTTPS record with no
-// ech parameter. About ninety hostnames were probed on 2026-10-03 and only the five
-// zones above answer with one.
+// ech parameter. About ninety hostnames were probed on 2026-10-03 and every one
+// that answered with an ech parameter is either one of the four above or one of the
+// encryptedsni.com names excluded above.
 var echDefaultSources = []string{
-	// zone 1 of 5
+	// zone 1 of 4
 	"cloudflare-ech.com",
-	// zone 2 of 5
+	// zone 2 of 4
 	"crypto.cloudflare.com",
-	// zone 3 of 5
+	// zone 3 of 4
 	"discordapp.com",
-	// zone 4 of 5
+	// zone 4 of 4
 	"cdn.discordapp.com",
-	// zone 5 of 5, and the zone measured to have ECH enabled throughout, so the
-	// remaining four entries are additional independent paths rather than four more
-	// names for one zone's single outage.
-	"encryptedsni.com",
-	"www.encryptedsni.com",
-	"ech.encryptedsni.com",
-	"api.encryptedsni.com",
-	"mail.encryptedsni.com",
 }
 
 func Defaults() Policy {

@@ -1,3 +1,24 @@
+mosdns-router (0.5.3) unstable; urgency=medium
+
+  * A source that publishes a different ECHConfigList under the same public
+    name no longer replaces the key in service. The provider compared only
+    public_name, so it treated Cloudflare's two current key groups -- both
+    naming cloudflare-ech.com, with config_id 0x47 and 0xf0 and different HPKE
+    public keys -- as interchangeable, and the rotation installed whichever
+    group it reached next. It now compares the ECHConfigList bytes, refuses a
+    different key while the held key is inside its stale grace, and names both
+    sources and both SHA-256 digests in the refusal log. A same-name rotation
+    is still adopted once the grace ends.
+  * The default ech.sources list is now the four domains measured to publish
+    one byte-identical key: cloudflare-ech.com, crypto.cloudflare.com,
+    discordapp.com and cdn.discordapp.com. The five encryptedsni.com names
+    published the other key under the same name and are no longer shipped.
+    /etc/mosdns/policy.yaml is a conffile, so an existing install keeps its
+    list; remove the encryptedsni.com entries there and restart the router to
+    stop spending half the rotation on a key the provider now refuses.
+
+ -- mosdns-router maintainers <mosdns-router@localhost>  Fri, 11 Dec 2026 00:00:00 +0000
+
 mosdns-router (0.5.2) unstable; urgency=medium
 
   * No runtime behaviour changed. This release exists to make the published

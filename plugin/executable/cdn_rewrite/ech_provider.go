@@ -65,14 +65,14 @@ import (
 const echFetchTimeout = 3 * time.Second
 
 // echRotationInterval is the cadence, and it is FIXED rather than derived from what
-// the source published. One request per interval, so with three sources each domain
-// is asked once every fifteen minutes.
+// the source published. One request per interval, so with four sources each domain
+// is asked once every twenty minutes.
 //
 // It was `max(TTL, 60s)` before, and there are two reasons it is not any more. The
 // first is cost, and it is the smaller one: a refresh read EVERY configured source,
-// so a three-source rotation at a 300s TTL spent three queries every five minutes to
+// so a four-source rotation at a 300s TTL spent four queries every five minutes to
 // learn what one of them had already said. The second is that the TTL was never the
-// right thing to schedule on, because the three sources publish the same
+// right thing to schedule on, because the shipped sources publish the same
 // byte-identical list: there is one key to keep fresh, so there is one question to
 // ask, and rotating WHICH domain is asked spreads it rather than multiplying it.
 //
@@ -324,10 +324,10 @@ func (e *echProvider) refreshLoop() {
 //
 // That is what makes a source list longer than the grace survivable, and it is not
 // a detail: the rotation position advances once per ATTEMPT, so a ticker that asked
-// one source per tick would walk nine sources in 45 minutes. The grace is fifteen
-// to twenty. With sources that no longer publish a key in that list -- which is
-// exactly what a source dropping ECH looks like, and the reason the list is nine
-// long -- the key would die before the rotation ever reached a source that answers.
+// one source per tick would walk four sources in twenty minutes. The grace is ten.
+// With sources that no longer publish a key in that list -- which is exactly what a
+// source dropping ECH looks like, and the reason the list is longer than one -- the
+// key would die before the rotation ever reached a source that answers.
 //
 // Bounded by the number of sources, so a tick cannot spin: every attempt advances
 // the position, and the position is taken modulo len(sources).
@@ -579,7 +579,10 @@ func (e *echProvider) fetchOnce(ctx context.Context) (echConfig, error) {
 var errECHNotRefetched = errors.New(PluginType + ": another caller fetched the key; read it again")
 
 // errECHNoSourceAnswered is what a background tick reports when it asked every
-// source in the list inside one tick and none of them answered.
+// source in the list inside one tick and none of them published a usable key. A
+// source that answers with a different ECHConfigList is part of that "none": the
+// per-source refusal has already said which key it offered, and this line is the
+// list-level fact that no usable replacement was found.
 //
 // It is its own error rather than the last attempt's failure on purpose. "The
 // source is unreachable" is a fact about one domain and an operator's next question
@@ -587,7 +590,7 @@ var errECHNotRefetched = errors.New(PluginType + ": another caller fetched the k
 // the last attempt's failure would name whichever domain happened to be last in the
 // rotation, which reads as though that one domain were the problem.
 func errECHNoSourceAnswered(count int) error {
-	return fmt.Errorf("%w: none of the %d sources answered inside one refresh", ErrECHUnusable, count)
+	return fmt.Errorf("%w: none of the %d sources published a usable key inside one refresh", ErrECHUnusable, count)
 }
 
 // statusLocked is the freshness decision, and the three answers are the three the
@@ -605,41 +608,43 @@ func (e *echProvider) statusLocked() string {
 }
 
 // fetch reads ONE source -- the next in the rotation -- and returns the list it
-// published, if that list agrees with the key already held.
+// published, if that list is byte-identical to the key already held. The bytes are
+// the agreement, not the public name: a name two sources share does not make their
+// config_id and HPKE public key the same key.
 //
 // One source, not all of them. The agreement is still the point, but it is no longer
-// three fetches' worth of evidence gathered at once: the three configured sources are
-// MEASURED (2026-10-02) to publish a byte-identical ECHConfigList, so a rotation
-// between them cannot change the key, and asking all of them on every refresh spent
-// three queries to learn something one of them already said. With one request every
-// echRotationInterval each domain is asked once per round, so a source going quiet
-// costs one third of the key's freshness rather than all of it.
+// four fetches' worth of evidence gathered at once: the shipped sources are MEASURED
+// to publish a byte-identical ECHConfigList, so a rotation between them cannot change
+// the key, and asking all of them on every refresh spent four queries to learn
+// something one of them already said. With one request every echRotationInterval each
+// domain is asked once per round, so a source going quiet costs one source's share of
+// the rotation rather than all of it.
 //
 // The agreement rule survives, relaxed from "every source is reachable at once and
-// they all say the same thing" to "whatever is fetched has to match what is held".
+// they all say the same thing" to "whatever is fetched has to match what is held,
+// byte for byte".
 // Those are not the same claim, and the difference is the whole point of the
-// rotation: the old rule needed all three sources UP simultaneously, so one
-// unreachable or disagreeing source took every force-ECH domain on the router down
-// with it, and the feature was worse than not listing a domain at all. A
-// disagreement now refuses THAT replacement and nothing else -- the held key stays
-// in service, the rotation does not advance, and the next interval lands on a
-// different source.
+// rotation: the old rule needed every source UP simultaneously, so one unreachable
+// or disagreeing source took every force-ECH domain on the router down with it, and
+// the feature was worse than not listing a domain at all. A disagreement now refuses
+// THAT replacement and nothing else -- the held key stays in service, it does not
+// move, and the next interval lands on a different source.
 //
 // The rotation position advances after EVERY attempt, whether or not a key came
 // back, and that is forced by the arithmetic rather than chosen. One source is asked
 // per interval, so holding the position on a refusal re-asks the same domain five
 // minutes later, and a source that disagrees permanently would then be asked every
-// interval forever while the two healthy domains were never consulted again -- which
+// interval forever while the healthy domains were never consulted again -- which
 // defeats the rotation, because the rotation is what makes a bad source cost one
-// third of the freshness instead of all of it.
+// source's share of the freshness instead of all of it.
 //
 // Advancing is also what keeps the grace meaningful. The grace is two intervals, so
 // moving on costs at most one interval before the next source is asked, and a
 // disagreement therefore never pushes the next successful refresh past the point
-// where the held key stops serving. Holding the position would make one disagreeing
-// source end the key's life entirely: refuse at t=5, refuse at t=10, and the grace
-// has ended with nothing stored, so a strict force-ECH name fails closed on a fault
-// that two healthy sources could have covered.
+// where the held key stops serving. Holding the position would spend the grace on a
+// key that the source refuses to refresh: refuse at t=5, refuse at t=10, and the
+// next attempt is already at the edge of the held key's life instead of being one
+// interval after a healthy source could have refreshed it.
 //
 // A source is therefore asked once per round however it answered, and the position
 // is about WHICH DOMAIN TO ASK rather than about whether the last answer was good.
@@ -654,6 +659,15 @@ func (e *echProvider) fetch(ctx context.Context) (echConfig, error) {
 		return echConfig{}, err
 	}
 	name := list.Configs[0].PublicName
+	// The digest is the identity of the KEY, and the public name is not: two
+	// sources can both publish cloudflare-ech.com and ship different config_id and
+	// HPKE public-key bytes under it. Comparing the name alone treats those as the
+	// same key, stores whichever came first in the rotation, and hands a client a
+	// key the other sources are not publishing -- measured on the shipped list as
+	// config_id 0x47 and 0xf0 under one name. So the comparison is over the bytes a
+	// client actually encrypts to, and the name is reported alongside them.
+	digest := sha256.Sum256(list.Raw)
+	fetchedSHA := hex.EncodeToString(digest[:])
 
 	e.mu.Lock()
 	held, have := e.current, e.have
@@ -667,17 +681,20 @@ func (e *echProvider) fetch(ctx context.Context) (echConfig, error) {
 	// briefly unreachable from one that is gone, and "gone" means the held key is no
 	// longer worth preferring to whatever the source publishes now.
 	//
-	// So a legitimate upstream rotation, which moves the public name with the key,
-	// is refused while the old key serves and adopted once it does not. The window
-	// in between is where the held key is both usable and preferred, and preferring
-	// it is the whole point of holding it.
-	if have && name != held.publicName && e.now().Before(held.staleUntil) {
-		e.logger.Error("cdn_rewrite: this ECH source names a different public name than the key in service, so the replacement is refused and the held key stands",
+	// So a legitimate upstream rotation, whether it moves the public name with the
+	// key or keeps the name and changes only config_id and the HPKE public key, is
+	// refused while the old key serves and adopted once it does not. The window in
+	// between is where the held key is both usable and preferred, and preferring it
+	// is the whole point of holding it.
+	if have && fetchedSHA != held.digest && e.now().Before(held.staleUntil) {
+		e.logger.Error("cdn_rewrite: this ECH source publishes a different ECHConfigList than the key in service, so the replacement is refused and the held key stands",
 			zap.String("source", source), zap.String("public_name", name),
+			zap.String("fetched_sha256", fetchedSHA),
 			zap.String("kept_source", held.source), zap.String("kept_public_name", held.publicName),
+			zap.String("kept_sha256", held.digest),
 			zap.String("kept_until", held.staleUntil.Format(time.RFC3339)))
-		return echConfig{}, fmt.Errorf("%w: %s publishes %q and the key in service names %q, so the replacement is refused and the held key stands",
-			ErrECHUnusable, source, name, held.publicName)
+		return echConfig{}, fmt.Errorf("%w: %s publishes %q with ECHConfigList %s and the key in service is %q from %s with %s, so the replacement is refused and the held key stands",
+			ErrECHUnusable, source, name, fetchedSHA, held.publicName, held.source, held.digest)
 	}
 
 	fetched := echConfig{
@@ -691,8 +708,7 @@ func (e *echProvider) fetch(ctx context.Context) (echConfig, error) {
 		expiresAt: e.now().Add(echRotationInterval),
 	}
 	fetched.staleUntil = fetched.expiresAt.Add(e.grace)
-	digest := sha256.Sum256(list.Raw)
-	fetched.digest = hex.EncodeToString(digest[:])
+	fetched.digest = fetchedSHA
 
 	e.mu.Lock()
 	// The floor, not a bare +1 from zero. The state writer refuses a generation

@@ -1949,13 +1949,13 @@ const (
 const echCadence = 5 * time.Minute
 
 // TestTheCadenceIsTheOneTheseCasesHold is that pin. Five minutes is the product
-// decision ruling 191(c) records -- one request every five minutes over three
-// interchangeable sources, so each domain is asked once every fifteen -- and it is
+// decision ruling 191(c) records -- one request every five minutes over four
+// interchangeable sources, so each domain is asked once every twenty -- and it is
 // written here rather than only in the plugin so that a change to it is a change
 // somebody made on purpose.
 func TestTheCadenceIsTheOneTheseCasesHold(t *testing.T) {
 	if echRotationInterval != echCadence {
-		t.Fatalf("the refresh cadence = %s, want %s: one request per interval over three sources is what makes each domain cost one fifteenth of the refresh traffic, and it is a decision rather than a consequence",
+		t.Fatalf("the refresh cadence = %s, want %s: one request per interval over four sources is what makes each domain cost one twentieth of the refresh traffic, and it is a decision rather than a consequence",
 			echRotationInterval, echCadence)
 	}
 }
@@ -2191,6 +2191,147 @@ func TestASourcePublishingADifferentPublicNameDoesNotReplaceTheHeldKey(t *testin
 	}
 }
 
+// A public name is not the key. Two sources can both name cloudflare-ech.com and
+// still publish different ECHConfigLists -- a different config_id, a different
+// HPKE public key -- and the bytes are what a client encrypts to. Comparing the
+// public name alone therefore cannot tell "the same key from a different source"
+// from "a different key that happens to authenticate the same name", and the
+// second is a replacement this router must refuse while the held key still serves:
+// accepting it sends clients to a key the other sources of the rotation are not
+// publishing.
+//
+// This is the shape that was measured on the shipped source list: one group of
+// domains published config_id 0x47 and another group published config_id 0xf0,
+// both under cloudflare-ech.com. The public names agreed, the keys did not, and
+// the first fetch of the second group replaced the key the grace was protecting.
+func TestASourcePublishingADifferentKeyUnderTheSamePublicNameDoesNotReplaceTheHeldKey(t *testing.T) {
+	agreed := echFixture(t)
+	disagreeing := echFixtureWithDifferentKey(t, "cloudflare-ech.com")
+	published := map[string][]byte{
+		echSourceFirst:  agreed,
+		echSourceSecond: disagreeing,
+		echSourceThird:  agreed,
+	}
+	h := newHarness(t, func(c *harnessConfig) {
+		c.mutatePolicy = rotationSources
+		c.echAnswer = rotationAnswer(t, published)
+		c.selector = provenFor(time.Date(2026, 9, 25, 13, 0, 0, 0, time.UTC))
+	})
+	h.next.response = theHTTPSIn(t, forceECHName)
+
+	first := keyIn(t, h.mustExec(t, forceECHName, dns.TypeHTTPS))
+	if !bytes.Equal(first, agreed) {
+		t.Fatal("the first answer does not carry the key the first source published")
+	}
+	firstGeneration := heldGeneration(t, h)
+
+	// The second interval reaches a source that agrees about the name and
+	// disagrees about every byte that matters. The held key is still inside its
+	// grace, so the replacement is refused and the key in service does not move.
+	h.now = h.now.Add(echCadence)
+	second := keyIn(t, h.mustExec(t, forceECHName, dns.TypeHTTPS))
+
+	if got := askedSources(h); !sameSources(got, []string{echSourceFirst, echSourceSecond}) {
+		t.Fatalf("asked %v, want the rotation to have reached %s, which publishes the different key",
+			got, echSourceSecond)
+	}
+	if got := heldGeneration(t, h); got != firstGeneration {
+		t.Fatalf("generation = %d after %s published a different key under the same public_name, want %d unchanged: the held key is what clients are being served",
+			got, echSourceSecond, firstGeneration)
+	}
+	if !bytes.Equal(second, agreed) {
+		t.Fatal("a source publishing a different ECHConfigList under cloudflare-ech.com replaced the held key")
+	}
+
+	// An operator has to be able to tell this refusal from a re-fetch of the same
+	// key, so the log names both sources and both digests. The public name alone
+	// is the thing that agreed, and printing only it is what made the defect
+	// invisible.
+	fetchedDigest := sha256.Sum256(disagreeing)
+	keptDigest := sha256.Sum256(agreed)
+	for _, want := range []string{
+		echSourceSecond,
+		echSourceFirst,
+		"cloudflare-ech.com",
+		hex.EncodeToString(fetchedDigest[:]),
+		hex.EncodeToString(keptDigest[:]),
+	} {
+		if !h.loggedText(want) {
+			t.Errorf("the refusal does not name %q, and an operator cannot act on a replacement they cannot see:\n%s",
+				want, h.routerDiagnostics())
+		}
+	}
+
+	// The interval after that lands on a source publishing the held key, and that
+	// refresh IS stored. Refusing the different key must not stop the rotation or
+	// freeze the key's lifetime, which is the half that makes this a rule about
+	// replacement rather than a rule about never refreshing.
+	h.now = h.now.Add(echCadence)
+	third := keyIn(t, h.mustExec(t, forceECHName, dns.TypeHTTPS))
+
+	if got, want := heldGeneration(t, h), firstGeneration+1; got != want {
+		t.Fatalf("generation = %d after the source publishing the held key was fetched, want %d: a different key must not stop the refresh",
+			got, want)
+	}
+	if !bytes.Equal(third, agreed) {
+		t.Fatal("the agreeing source's refresh did not leave the held key in service")
+	}
+}
+
+// The digest rule has to be a rule about REPLACEMENT while the held key is worth
+// keeping, not a rule that refuses a key forever. A source that rotates its key
+// without moving the public name -- exactly what the shipped list's two config_id
+// groups do when one group's key is retired -- must be adopted once the held key's
+// grace has ended, or every force-ECH name fails closed against a source that is
+// answering perfectly well.
+func TestASourcePublishingADifferentKeyUnderTheSamePublicNameAfterTheGraceIsPublished(t *testing.T) {
+	const grace = 600
+	rotated := echFixtureWithDifferentKey(t, "cloudflare-ech.com")
+	h := newHarness(t, func(c *harnessConfig) {
+		c.mutatePolicy = func(p *config.Policy) {
+			p.ECH.Sources = []string{echSourceFirst}
+			p.ECH.StaleGraceSeconds = grace
+		}
+		c.echAnswer = answerWithECH(echFixture(t), 300)
+		c.selector = provenFor(time.Date(2026, 9, 25, 13, 0, 0, 0, time.UTC))
+	})
+	h.next.response = theHTTPSIn(t, forceECHName)
+	h.mustExec(t, forceECHName, dns.TypeHTTPS)
+	first := readECHState(t, h.echStatePath)
+
+	// The same source rotates only the key, keeping cloudflare-ech.com.
+	h.upstream.setAnswer(answerWithECH(rotated, 300))
+
+	// Inside the grace the held key still serves, so the replacement is refused and
+	// the document keeps describing the key that is actually in service.
+	h.now = h.now.Add(echCadence)
+	h.mustExec(t, forceECHName, dns.TypeHTTPS)
+	during := readECHState(t, h.echStatePath)
+	if during.ConfigSHA256 != first.ConfigSHA256 {
+		t.Fatalf("config_sha256 = %q while the held key is still inside its grace, want the held key's own %q: that is the key clients are being served",
+			during.ConfigSHA256, first.ConfigSHA256)
+	}
+
+	// Past the grace the held key is worth nothing, and the same-name rotation is
+	// taken. Refusing it here would leave this router refusing forever.
+	h.now = h.now.Add(grace * time.Second)
+	h.mustExec(t, forceECHName, dns.TypeHTTPS)
+
+	second := readECHState(t, h.echStatePath)
+	rotatedDigest := sha256.Sum256(rotated)
+	if second.ConfigSHA256 != hex.EncodeToString(rotatedDigest[:]) {
+		t.Fatalf("config_sha256 = %q after the held key's grace ended, want the digest of the rotated key %q: same-name rotation must not be refused forever",
+			second.ConfigSHA256, hex.EncodeToString(rotatedDigest[:]))
+	}
+	if second.Generation <= during.Generation {
+		t.Fatalf("generation = %d, want more than the %d the refused window left behind: the rotation was stored, not merely tolerated",
+			second.Generation, during.Generation)
+	}
+	if second.PublicName != "cloudflare-ech.com" {
+		t.Fatalf("public_name = %q, want the name the rotated key kept", second.PublicName)
+	}
+}
+
 // keyIn is the ECH key an answer carries. It reads a response the case already has
 // rather than asking a question of its own, because on a key past its lifetime a
 // question is a refresh, and a helper that issued one would spend the interval the
@@ -2275,10 +2416,29 @@ func TestTheECHStateDocumentRecordsTheKeyWithoutCarryingIt(t *testing.T) {
 // holds.
 func echFixtureFor(t *testing.T, publicName string) []byte {
 	t.Helper()
-	contents := []byte{0x01} // config_id
+	return echListFor(t, publicName, 0x01, bytes.Repeat([]byte{0x2a}, 32))
+}
+
+// echFixtureWithDifferentKey builds a valid ECHConfigList for the SAME public name
+// as the fixtures above and a different key inside it: another config_id and
+// another 32 bytes of X25519 public key. It is the fixture for the distinction a
+// public name cannot express -- two sources that agree about the name a client
+// authenticates and disagree about the bytes it encrypts to.
+func echFixtureWithDifferentKey(t *testing.T, publicName string) []byte {
+	t.Helper()
+	return echListFor(t, publicName, 0x5b, bytes.Repeat([]byte{0x5b}, 32))
+}
+
+// echListFor is the one place the fixture layout is written: RFC 9849 Section 4
+// as the parser reads it, a version, a length, then the config's fields filling
+// that length exactly. The list carries the outer uint16 length as well, because
+// that is what a dns.SVCBECHConfig holds.
+func echListFor(t *testing.T, publicName string, configID byte, key []byte) []byte {
+	t.Helper()
+	contents := []byte{configID}
 	contents = append(contents, 0x00, 0x20)
 	contents = append(contents, 0x00, 0x20)
-	contents = append(contents, bytes.Repeat([]byte{0x2a}, 32)...)
+	contents = append(contents, key...)
 	contents = append(contents, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01)
 	contents = append(contents, 0x00)
 	contents = append(contents, byte(len(publicName)))
