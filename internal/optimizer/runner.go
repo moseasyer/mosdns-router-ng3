@@ -111,7 +111,7 @@ const FinalProofTimeout = 15 * time.Second
 // ProofConcurrency is how many of a subject's profile proofs run at once.
 //
 // It is high enough that a realistic profile list - the provider's representative
-// domain and a handful of forced-ECH domains - is a single wave, and low enough
+// domain and a handful of configured alternative probe domains - is a single wave, and low enough
 // that a long list is answered in bounded waves rather than all at once. The
 // deadline above is what bounds the hold either way; this bounds how much of the
 // host a single apply leans on.
@@ -508,12 +508,15 @@ type Input struct {
 	// partitioned by source inside the run, so one slice may carry all three.
 	Cloudflare []candidate.Candidate
 
-	// CloudflareProfiles are the hostnames a global candidate is proved against.
-	// The design fixes what they are: the provider's representative domain and
-	// every forced-ECH domain. A global candidate is eligible only if every one
-	// of them accepts it, which is the strict direction and the same rule Pin
-	// holds an address to.
+	// CloudflareProfiles is the complete set of global identity profiles. It is
+	// retained for port validation, reporting and compatibility with callers that
+	// still require every profile to pass.
 	CloudflareProfiles []candidate.ProbeProfile
+	// CloudflareRequiredProfiles must all pass for a global candidate.
+	CloudflareRequiredProfiles []candidate.ProbeProfile
+	// CloudflareAlternativeProfiles is the alternative set for which at least one
+	// profile must pass. It is empty for legacy all-required callers.
+	CloudflareAlternativeProfiles []candidate.ProbeProfile
 
 	// CloudFront are the per-hostname candidates, and CloudFrontRules are the
 	// profiles they are proved against. A rule's own addresses are added to its
@@ -1496,8 +1499,8 @@ func switchDecision(winner ReportWinner, improvementPercent float64, budgetExhau
 //
 // The separation is the anti-leak rule at the point where a proof is run. A global
 // address is proved against the global profiles - the provider's representative
-// domain and every forced-ECH domain, which is what §11.6 of the design holds a
-// manual Cloudflare address to. A per-hostname address is proved against its own
+// domain and at least one configured alternative probe domain, which is the identity
+// policy for a global Cloudflare address. A per-hostname address is proved against its own
 // hostname's profile and no other.
 //
 // A global address is never proved against a per-hostname profile, and that is
@@ -1508,11 +1511,15 @@ func switchDecision(winner ReportWinner, improvementPercent float64, budgetExhau
 // one of those hostnames, and asking a Cloudflare address to impersonate a
 // CloudFront one tests a relationship that does not exist.
 type Profiles struct {
-	// Global are the profiles a hostname-less address is proved against.
+	// Global is the complete list of profiles for a hostname-less address. It is
+	// retained for reporting, port validation and compatibility with callers that
+	// still require every profile to pass.
 	Global []candidate.ProbeProfile
-	// ByHostname is one profile per CloudFront hostname, which is the only profile
-	// an address of that hostname may be proved against. DNS names are matched
-	// case-insensitively, as they are everywhere else here.
+	// GlobalRequired are profiles every global address must pass.
+	GlobalRequired []candidate.ProbeProfile
+	// GlobalAny are alternative profiles: at least one must pass when configured.
+	GlobalAny []candidate.ProbeProfile
+	// ByHostname is one profile per CloudFront hostname, which remains mandatory.
 	ByHostname map[string]candidate.ProbeProfile
 }
 
@@ -1524,9 +1531,26 @@ type Profiles struct {
 // names. A second copy of the rule in a second package is a second rule that can
 // drift from the first, and a proof that drifted would be a proof of the wrong
 // group.
+
+// ProofGroups separates mandatory identity checks from the optional alternative
+// group. Existing callers that only populate Global retain the historical
+// all-required behavior; hostname-specific CloudFront proofs are always required.
+func (p Profiles) ProofGroups(subject candidate.Candidate) (required, alternatives []candidate.ProbeProfile) {
+	if subject.Hostname != "" {
+		return p.ForSubject(subject), nil
+	}
+	if len(p.GlobalRequired) > 0 || len(p.GlobalAny) > 0 {
+		return p.GlobalRequired, p.GlobalAny
+	}
+	return p.Global, nil
+}
+
 func (p Profiles) ForSubject(subject candidate.Candidate) []candidate.ProbeProfile {
 	if subject.Hostname == "" {
-		return p.Global
+		if len(p.Global) > 0 {
+			return p.Global
+		}
+		return append(append([]candidate.ProbeProfile(nil), p.GlobalRequired...), p.GlobalAny...)
 	}
 	for hostname, profile := range p.ByHostname {
 		if strings.EqualFold(hostname, subject.Hostname) {
@@ -1539,8 +1563,13 @@ func (p Profiles) ForSubject(subject candidate.Candidate) []candidate.ProbeProfi
 // all is every configured profile, which a refusal message quotes so an operator
 // can see whether the set is empty or merely does not cover this address.
 func (p Profiles) all() []candidate.ProbeProfile {
-	every := make([]candidate.ProbeProfile, 0, len(p.Global)+len(p.ByHostname))
-	every = append(every, p.Global...)
+	every := make([]candidate.ProbeProfile, 0, len(p.Global)+len(p.GlobalRequired)+len(p.GlobalAny)+len(p.ByHostname))
+	if len(p.Global) > 0 {
+		every = append(every, p.Global...)
+	} else {
+		every = append(every, p.GlobalRequired...)
+		every = append(every, p.GlobalAny...)
+	}
 	for _, profile := range p.ByHostname {
 		every = append(every, profile)
 	}
@@ -1568,14 +1597,11 @@ func (p Profiles) all() []candidate.ProbeProfile {
 // report naming a hostname this configuration no longer has a profile for is
 // refused rather than proved against something else.
 func (r *Runner) proveAddress(ctx context.Context, subject candidate.Candidate, profiles Profiles) (measure.HTTPMetrics, error) {
-	// Both callers hold the subject to the candidate rules before they get here -
-	// Pin validates the address it was given, and Validate has checked every
-	// candidate in the report - so this is the backstop that turns a subject built
-	// by a future caller into a named refusal rather than a dialled zero address.
 	if err := subject.Validate(); err != nil {
 		return measure.HTTPMetrics{}, fmt.Errorf("%w: %v", ErrNotPublishable, err)
 	}
-	applicable := profiles.ForSubject(subject)
+	required, alternatives := profiles.ProofGroups(subject)
+	applicable := append(append([]candidate.ProbeProfile(nil), required...), alternatives...)
 	if len(applicable) == 0 {
 		kind := "for a global address"
 		if subject.Hostname != "" {
@@ -1584,81 +1610,84 @@ func (r *Runner) proveAddress(ctx context.Context, subject candidate.Candidate, 
 		return measure.HTTPMetrics{}, fmt.Errorf("%w: %s is proved against none of the %d configured profiles %s",
 			ErrNoProfile, subject.IP, len(profiles.all()), kind)
 	}
-	// Each profile's answer is kept in its own slot, and the walk afterwards is in
-	// profile order: the bytes are summed whatever happened, and the refusal named is
-	// the first profile's rather than whichever goroutine lost the race.
-	//
-	// The slot carries a state and not only an error, because "no error" cannot mean
-	// "proved" here. The dispatcher may stop without ever handing an index to a
-	// worker - a context that is already done when the phase starts, or a deadline
-	// that arrives while the feeder is blocked - and an untouched slot is then
-	// indistinguishable from a successful one if success is the absence of an error.
-	// That was a fail-open in the gate immediately before an address reaches DNS
-	// answers: with the context already done, every worker returned before calling
-	// the prober, not one index was fed, every slot read as a silent pass, and
-	// Apply and Pin both wrote. So a slot is marked answered only when a worker has
-	// actually run the profile's probe, and the walk treats anything else as a
-	// refusal.
 	answers := make([]proofAnswer, len(applicable))
-	// forEachIndex's error is deliberately not consulted. It is only ever the
-	// context's error, so it says whether the run was cut short and not which
-	// profiles were reached; the per-slot state is what says that, and it is the one
-	// guard here because it cannot be satisfied by a slot nobody filled.
 	_ = forEachIndex(ctx, len(applicable), ProofConcurrency, func(ctx context.Context, index int) error {
 		metrics, err := r.prober.HTTPS(ctx, subject, applicable[index])
 		answers[index] = proofAnswer{state: proofAnswered, metrics: metrics, err: err}
 		return nil
 	})
 	summed := measure.HTTPMetrics{}
-	attempted := 0
-	for index, answer := range answers {
-		hostname := applicable[index].Hostname
-		if answer.state != proofAnswered {
-			// A slot no worker filled. This is a refusal and not a pass, and it is
-			// named with the profile that went unproved and how many of the list were
-			// reached, because the operator's only way to act on it is to trim the
-			// list or wait for a host that answers in time.
-			reached := fmt.Errorf("the final proof reached %d of the %d profiles it is held to and never asked about this one",
-				attempted, len(applicable))
-			if err := ctx.Err(); err != nil {
-				return summed, fmt.Errorf("%w: %s was never proved against %s: %w: %w",
-					ErrIdentityRefused, subject.IP, hostname, reached, err)
-			}
-			return summed, fmt.Errorf("%w: %s was never proved against %s: %s",
-				ErrIdentityRefused, subject.IP, hostname, reached)
-		}
-		attempted++
-		// Summed before the error is looked at, for the same reason the run sums
-		// them: a refused proof still spent the bytes it read to reach its verdict,
-		// and the report is the only place that can say so.
+	for _, answer := range answers {
 		summed.BodyBytes += answer.metrics.BodyBytes
-		if answer.err == nil {
+	}
+	for index, answer := range answers {
+		if answer.state != proofAnswered {
+			if index < len(required) || !hasSuccessfulAnswer(answers[len(required):]) {
+				reached := 0
+				for _, result := range answers {
+					if result.state == proofAnswered {
+						reached++
+					}
+				}
+				if err := ctx.Err(); err != nil {
+					return summed, fmt.Errorf("%w: the final proof reached %d of the %d profiles; %s was never proved: %w",
+						ErrIdentityRefused, reached, len(applicable), applicable[index].Hostname, err)
+				}
+				return summed, fmt.Errorf("%w: the final proof reached %d of the %d profiles; %s was never proved",
+					ErrIdentityRefused, reached, len(applicable), applicable[index].Hostname)
+			}
+			continue
+		}
+		if index < len(required) {
+			if answer.err != nil {
+				if errors.Is(answer.err, context.DeadlineExceeded) {
+					return summed, fmt.Errorf("%w: %s did not answer for %s within %s",
+						ErrProofTimeout, subject.IP, applicable[index].Hostname, r.options.ProofTimeout)
+				}
+				if errors.Is(answer.err, context.Canceled) {
+					return summed, fmt.Errorf("the proof of %s against %s was cut short: %w",
+						subject.IP, applicable[index].Hostname, answer.err)
+				}
+				return summed, fmt.Errorf("%w: %s does not serve %s: %v",
+					ErrIdentityRefused, subject.IP, applicable[index].Hostname, answer.err)
+			}
 			summed.Status = answer.metrics.Status
 			summed.TLSMS = answer.metrics.TLSMS
 			summed.Colocation = answer.metrics.Colocation
-			continue
-		}
-		// The three verdicts are told apart by what this one probe returned, and not
-		// by asking whether the context happens to be done. A refusal and a timeout
-		// can be in the same phase, and asking the context relabelled an ordinary
-		// refusal as a cut-short proof whenever a slower profile's timeout landed
-		// first - so a host that had stopped serving looked like a host that was
-		// slow.
-		switch {
-		case errors.Is(answer.err, context.DeadlineExceeded):
-			// The phase's deadline, which is this build's patience rather than a
-			// verdict about the host: a slow host is not a refusing host.
-			return summed, fmt.Errorf("%w: %s did not answer for %s within %s",
-				ErrProofTimeout, subject.IP, hostname, r.options.ProofTimeout)
-		case errors.Is(answer.err, context.Canceled):
-			// The caller went away, which is likewise not a statement about the host
-			// and is not this build's patience either.
-			return summed, fmt.Errorf("the proof of %s against %s was cut short: %w", subject.IP, hostname, answer.err)
-		default:
-			return summed, fmt.Errorf("%w: %s does not serve %s: %v", ErrIdentityRefused, subject.IP, hostname, answer.err)
 		}
 	}
+	for index, answer := range answers[:len(required)] {
+		if answer.state != proofAnswered || answer.err != nil {
+			return summed, fmt.Errorf("%w: required identity profile %s was not proved",
+				ErrIdentityRefused, required[index].Hostname)
+		}
+	}
+	if len(alternatives) > 0 && !hasSuccessfulAnswer(answers[len(required):]) {
+		for index, answer := range answers[len(required):] {
+			if answer.state != proofAnswered || answer.err != nil {
+				if errors.Is(ctx.Err(), context.Canceled) {
+					return summed, fmt.Errorf("alternative identity proof was cut short: %w", ctx.Err())
+				}
+				if answer.err != nil && errors.Is(answer.err, context.DeadlineExceeded) {
+					return summed, fmt.Errorf("%w: no alternative identity domain answered in time", ErrProofTimeout)
+				}
+			}
+			_ = index
+		}
+		return summed, fmt.Errorf("%w: none of the alternative identity domains served %s", ErrIdentityRefused, subject.IP)
+	}
 	return summed, nil
+}
+
+// hasSuccessfulAnswer reports whether at least one dispatched probe in a group
+// actually proved its identity. An unattempted slot is never a success.
+func hasSuccessfulAnswer(answers []proofAnswer) bool {
+	for _, answer := range answers {
+		if answer.state == proofAnswered && answer.err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // proofState is what a slot in a proof's answers holds, and it is a named type
@@ -2029,10 +2058,12 @@ func (run *runState) stamp() time.Time {
 // been measured of each candidate so far.
 type measuredGroup struct {
 	key GroupKey
-	// profiles are the hostnames a candidate of this group is proved against:
-	// every profile of a global group, and the one profile of a CloudFront
-	// hostname. An empty slice refuses every candidate with ReasonNoProfile.
+	// profiles is the complete set used for port validation and reporting.
 	profiles []candidate.ProbeProfile
+	// requiredProfiles must all pass; anyProfiles is the optional alternative set
+	// of which at least one must pass. Both are empty for legacy all-required groups.
+	requiredProfiles []candidate.ProbeProfile
+	anyProfiles      []candidate.ProbeProfile
 	// port is the port this group is measured at, which is the port its profiles
 	// name. A group whose profiles disagree has no port and refuses every
 	// candidate.
@@ -2099,6 +2130,9 @@ func (run *runState) collectGroups() ([]*measuredGroup, error) {
 		byName[rule.Profile.Hostname] = rule.Profile
 	}
 	global := run.input.CloudflareProfiles
+	if len(global) == 0 {
+		global = append(append([]candidate.ProbeProfile(nil), run.input.CloudflareRequiredProfiles...), run.input.CloudflareAlternativeProfiles...)
+	}
 
 	groups := make(map[GroupKey]*measuredGroup)
 	add := func(subject candidate.Candidate) {
@@ -2178,7 +2212,12 @@ func (run *runState) collectGroups() ([]*measuredGroup, error) {
 	measured := make([]*measuredGroup, 0, len(keys))
 	// One Profiles value for the whole collection, so the in-run gate reads the
 	// same rule the final proof and the health check read.
-	held := Profiles{Global: global, ByHostname: byName}
+	held := Profiles{
+		Global:         global,
+		GlobalRequired: run.input.CloudflareRequiredProfiles,
+		GlobalAny:      run.input.CloudflareAlternativeProfiles,
+		ByHostname:     byName,
+	}
 	for _, key := range keys {
 		group := groups[key]
 		run.identify(group, key, held)
@@ -2224,7 +2263,8 @@ func compareGroupKeys(first, second GroupKey) int {
 // profiles that have to be settled before a socket is opened - each one a usable
 // profile, and one port for the whole group.
 func (run *runState) identify(group *measuredGroup, key GroupKey, profiles Profiles) {
-	held := profiles.ForSubject(candidate.Candidate{Provider: key.Provider, Hostname: key.Hostname})
+	subject := candidate.Candidate{Provider: key.Provider, Hostname: key.Hostname}
+	held := profiles.ForSubject(subject)
 	if len(held) == 0 {
 		group.refusal = ReasonNoProfile
 		if key.Hostname != "" {
@@ -2235,12 +2275,12 @@ func (run *runState) identify(group *measuredGroup, key GroupKey, profiles Profi
 		return
 	}
 	if key.Hostname != "" {
-		// A per-hostname group is held to exactly one profile, which ForSubject
-		// guarantees by returning at most one.
 		group.profiles = held
+		group.requiredProfiles = held
 		group.port = held[0].Port
 		return
 	}
+	group.requiredProfiles, group.anyProfiles = profiles.ProofGroups(subject)
 	for index, profile := range held {
 		if err := (candidate.CloudFrontProfile{Profile: profile}).Validate(); err != nil {
 			group.refusal = ReasonProfileInvalid
@@ -2332,20 +2372,47 @@ func (run *runState) proveIdentity(ctx context.Context) error {
 			return nil
 		}
 		proved := true
-		for _, profile := range group.profiles {
+		required, alternatives := group.requiredProfiles, group.anyProfiles
+		if required == nil {
+			required = group.profiles // legacy groups and CloudFront remain all-required
+		}
+		probe := func(profile candidate.ProbeProfile) error {
 			metrics, probeErr := run.runner.prober.HTTPS(ctx, subject, profile)
-			// Summed first, always, and summed per candidate rather than into one
-			// running total: every probe of this phase writes to its own candidate's
-			// measurement, and the run's total is added up after the phase has
-			// joined every probe that was going to run. The refused probe reports the
-			// bytes it read to reach its verdict and nothing else.
 			found.identityBytes += metrics.BodyBytes
 			if probeErr != nil {
-				proved = false
-				found.identityErr = fmt.Errorf("%s: %w", profile.Hostname, probeErr)
-				continue
+				return fmt.Errorf("%s: %w", profile.Hostname, probeErr)
 			}
 			found.identity = metrics
+			return nil
+		}
+		for _, profile := range required {
+			if probeErr := probe(profile); probeErr != nil {
+				proved = false
+				found.identityErr = probeErr
+				break
+			}
+		}
+		if proved && len(alternatives) > 0 {
+			alternativePassed := false
+			var lastErr error
+			for _, profile := range alternatives {
+				if ctx.Err() != nil {
+					lastErr = ctx.Err()
+					break
+				}
+				if probeErr := probe(profile); probeErr == nil {
+					alternativePassed = true
+				} else {
+					lastErr = probeErr
+				}
+			}
+			if !alternativePassed {
+				proved = false
+				if lastErr == nil {
+					lastErr = errors.New("no alternative identity profile was proved")
+				}
+				found.identityErr = fmt.Errorf("none of the alternative identity domains passed: %w", lastErr)
+			}
 		}
 		found.proved = proved
 		return nil

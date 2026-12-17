@@ -546,9 +546,15 @@ match every strict subdomain of
 and never the apex; a bare
 .B example.com
 remains an exact entry. A pattern is not an identity profile, because there is no
-single hostname for a certificate to name: the measurement proves the
-representative domain and every exact entry, while the pattern still reaches the
-response rewriter. List a name exactly as well if the proof must cover it.
+single hostname for a certificate to name. This list controls forced-ECH rewriting
+only. The optimizer always requires
+.B speed.cloudflare.com
+and reads its additional alternative identity probes from
+.IR /etc/mosdns/cloudflare-probe-domains.txt .
+At least one exact hostname in that separate file must pass; a failed hostname in
+that file is tolerated when another configured hostname passes. Add an exact name
+to the probe file, not this forced-ECH list, when it must be covered by the
+optimizer's identity proof.
 .TP
 .B latency
 The proved candidates are ranked by latency and the best
@@ -1042,6 +1048,16 @@ Exact names and subdomain patterns to force ECH for. A pattern forces ECH in the
 rewriter but is not an identity profile; see
 .BR "mosdns\-router" (8)
 for the three forms and the refusal rules.
+.TP
+.I /etc/mosdns/cloudflare\-probe\-domains.txt
+Additional exact hostnames the Cloudflare optimizer probes over HTTPS with ECH.
+The optimizer always requires
+.B speed.cloudflare.com
+to pass, and requires at least one hostname in this file to pass. Individual
+failures in this file are tolerated when another configured hostname passes.
+Wildcard patterns do not count. If the file contains no exact hostname, the
+Cloudflare optimizer, apply, pin and health-check commands refuse to run. This
+file is independent of the forced-ECH list above.
 .TP
 .I /etc/mosdns/mosdns.yaml
 The generated routing document.

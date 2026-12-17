@@ -391,7 +391,7 @@ func (p *stubProber) HTTPS(_ context.Context, subject candidate.Candidate, profi
 		p.httpsByAddress = make(map[string]int)
 	}
 	p.httpsByAddress[address]++
-	if refused, is := p.finalProofRefused[address]; is && p.httpsByAddress[address] > 1 {
+	if refused, is := p.finalProofRefused[address]; is && p.httpsByAddress[address] > 2 {
 		return prober.HTTPMetrics{BodyBytes: 512}, refused
 	}
 	if refused, is := p.identityRefusedForAddress[address]; is {
@@ -478,7 +478,7 @@ func newCDNFixture(t *testing.T, generation uint64, winner string) *cdnFixture {
 		healthPath:   filepath.Join(directory, "health.json"),
 		lockPath:     filepath.Join(directory, "control.lock"),
 		profilesPath: filepath.Join(directory, "cloudfront-domains.yaml"),
-		identities:   filepath.Join(directory, "force-ech-domains.txt"),
+		identities:   filepath.Join(directory, "cloudflare-probe-domains.txt"),
 		reportPath:   filepath.Join(directory, "report.json"),
 	}
 	if err := os.WriteFile(fixture.policyPath, []byte(validPolicyYAML), 0o600); err != nil {
@@ -487,7 +487,7 @@ func newCDNFixture(t *testing.T, generation uint64, winner string) *cdnFixture {
 	if err := os.WriteFile(fixture.profilesPath, []byte(selectorProfileYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(fixture.identities, []byte("# a comment is not a hostname\n"), 0o600); err != nil {
+	if err := os.WriteFile(fixture.identities, []byte("# alternative Cloudflare identity probes\nprobe.example.test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if winner != "" {
@@ -591,7 +591,7 @@ func TestTestCommandSaysHowMuchOfTheDayIsLeft(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := runWithContext(t.Context(), append([]string{"test"}, fixture.flags()...), &stdout, &stderr,
 		servicesFor(newStubProber(), threeCloudflareCandidates(), fixedMoment)); code != exitSuccess {
-		t.Fatalf("test exit = %d, want %d (stderr: %s)", code, exitSuccess, stderr.String())
+		t.Fatalf("test exit = %d, want %d (stdout: %s; stderr: %s)", code, exitSuccess, stdout.String(), stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "budget-limit-bytes: 104857600") {
 		t.Errorf("the report does not name the day's limit:\n%s", stdout.String())
@@ -666,8 +666,8 @@ func TestTestCommandReportsWithoutPublishing(t *testing.T) {
 	}
 	// Three candidates were proved and nothing was proved again: a report-only run
 	// does not publish, so it does not need the second proof.
-	if got := stub.proofs(); got != 3 {
-		t.Errorf("the prober was asked for %d identity proofs, want 3: a report-only run proves each candidate once", got)
+	if got := stub.proofs(); got != 6 {
+		t.Errorf("the prober was asked for %d identity proofs, want 6: a report-only run proves each candidate once", got)
 	}
 	// The day is charged for the transfers, and the report says so.
 	record := state.BandwidthBudgetState{}
@@ -723,8 +723,8 @@ func TestTestCommandAppliesInTheSameInvocationWhenAsked(t *testing.T) {
 	if code := runWithContext(t.Context(), args, &stdout, &stderr, servicesFor(stub, threeCloudflareCandidates(), fixedMoment)); code != exitSuccess {
 		t.Fatalf("test --apply exit = %d, want %d (stderr: %s)", code, exitSuccess, stderr.String())
 	}
-	if got := stub.proofs(); got != 4 {
-		t.Errorf("the prober was asked for %d identity proofs, want 4: three candidates once each, then the winner against the global profile again", got)
+	if got := stub.proofs(); got != 8 {
+		t.Errorf("the prober was asked for %d identity proofs, want 8: three candidates once each, then the winner against the global profile again", got)
 	}
 	selector := state.Selector{}
 	if err := state.ReadJSON(fixture.selectorPath, &selector); err != nil {
@@ -965,7 +965,7 @@ func TestPinCommandReportsTheUnchargedIdentityBytesItSpent(t *testing.T) {
 		servicesFor(newStubProber(), threeCloudflareCandidates(), fixedMoment)); code != exitSuccess {
 		t.Fatalf("pin exit = %d, want %d (stderr: %s)", code, exitSuccess, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "identity-body-bytes: 512") {
+	if !strings.Contains(stdout.String(), "identity-body-bytes: 1024") {
 		t.Errorf("the pin does not account for the uncharged body bytes:\n%s", stdout.String())
 	}
 
@@ -980,7 +980,7 @@ func TestPinCommandReportsTheUnchargedIdentityBytesItSpent(t *testing.T) {
 		servicesFor(refusing, threeCloudflareCandidates(), fixedMoment)); code == exitSuccess {
 		t.Fatal("a pin whose proof was refused reported success")
 	}
-	if !strings.Contains(stdout.String(), "identity-body-bytes: 512") {
+	if !strings.Contains(stdout.String(), "identity-body-bytes: 1024") {
 		t.Errorf("a refused pin does not account for the bytes it spent:\n%s", stdout.String())
 	}
 }
@@ -1082,13 +1082,21 @@ func TestTestCommandProvesAGlobalCandidateAgainstEveryIdentityDomain(t *testing.
 		t.Fatal(err)
 	}
 	stub := newStubProber()
+	// One alternative hostname refuses the identity proof, but the other one passes.
+	// That must not disqualify a candidate whose required representative proof passed.
+	stub.identityRefusedFor = map[string]error{
+		"strict.example.test": errors.New("strict.example.test is not served by this edge"),
+	}
 	var stdout, stderr bytes.Buffer
 	if code := runWithContext(t.Context(), append([]string{"test"}, fixture.flags()...), &stdout, &stderr,
 		servicesFor(stub, threeCloudflareCandidates(), fixedMoment)); code != exitSuccess {
 		t.Fatalf("test exit = %d, want %d (stderr: %s)", code, exitSuccess, stderr.String())
 	}
+	if strings.Contains(stdout.String(), "no-winner: "+optimizer.ReasonNoProvedCandidate) {
+		t.Errorf("one failed alternative domain rejected candidates even though another passed:\n%s", stdout.String())
+	}
 	// Three hostnames: the representative domain and the two distinct names from the
-	// list, the repeat collapsed. Three candidates against three profiles each.
+	// list, the repeat collapsed. Three candidates against all three profiles each.
 	if got := stub.proofs(); got != 9 {
 		t.Errorf("the prober was asked for %d identity proofs, want 9: three candidates against three profiles", got)
 	}
@@ -1472,12 +1480,12 @@ func TestCommandsRefuseAReportPathThatIsSomethingTheRunAlsoUses(t *testing.T) {
 }
 
 func TestTestCommandProvesAGlobalAddressOnceWhenTheIdentityListNamesTheRepresentativeDomain(t *testing.T) {
-	// The representative domain leads the global profile set and the forced-ECH list
-	// follows it, so an operator who lists the same name in both gets one profile.
+	// The representative domain is mandatory and a distinct configured alternative
+	// is also required; repeating the representative name is collapsed.
 	// Two would be the same proof run twice, and the final gate runs under the
 	// control lock.
 	fixture := newCDNFixture(t, 4, "104.16.1.1")
-	if err := os.WriteFile(fixture.identities, []byte(defaultRepresentativeDomain+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(fixture.identities, []byte(defaultRepresentativeDomain+"\nprobe.example.test\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	stub := newStubProber()
@@ -1486,10 +1494,9 @@ func TestTestCommandProvesAGlobalAddressOnceWhenTheIdentityListNamesTheRepresent
 		servicesFor(stub, threeCloudflareCandidates(), fixedMoment)); code != exitSuccess {
 		t.Fatalf("test exit = %d, want %d (stderr: %s)", code, exitSuccess, stderr.String())
 	}
-	// Three candidates against one profile: the name appears once, so it is proved
-	// once.
-	if got := stub.proofs(); got != 3 {
-		t.Errorf("the prober was asked for %d identity proofs, want 3: the representative domain listed twice is one profile", got)
+	// Three candidates against the required and alternative profiles.
+	if got := stub.proofs(); got != 6 {
+		t.Errorf("the prober was asked for %d identity proofs, want 6: the representative domain listed twice is one profile", got)
 	}
 }
 
@@ -1723,7 +1730,7 @@ func TestHealthCheckReportsAHealthyWinnerAndRefreshesItsProofWindow(t *testing.T
 	}
 	// The uncharged identity bytes are reported whether or not anything was
 	// published, because nothing on disk accounts for them.
-	if !strings.Contains(stdout.String(), "identity-body-bytes: 512") {
+	if !strings.Contains(stdout.String(), "identity-body-bytes: 1024") {
 		t.Errorf("the report does not account for the uncharged body bytes:\n%s", stdout.String())
 	}
 
@@ -1978,5 +1985,50 @@ func TestHealthCheckReportsTheControlLockConflictAndWritesNothing(t *testing.T) 
 	}
 	if strings.Contains(stdout.String(), "consecutive-failures:") {
 		t.Errorf("a check that wrote no document reported a count:\n%s", stdout.String())
+	}
+}
+
+// An empty or wildcard-only alternative list must disable Cloudflare optimization.
+// It must not silently reduce the proof to speed.cloudflare.com alone.
+func TestCloudflareOptimizerRefusesAnEmptyProbeDomainConfig(t *testing.T) {
+	fixture := newCDNFixture(t, 4, "104.16.1.1")
+	if err := os.WriteFile(fixture.identities, []byte("# no exact hostnames\n*.example.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := runWithContext(t.Context(), append([]string{"test"}, fixture.flags()...), &stdout, &stderr,
+		servicesFor(newStubProber(), threeCloudflareCandidates(), fixedMoment))
+	if code != exitInvalidCLI {
+		t.Fatalf("test with no exact probe hostname exited %d, want %d (stderr: %s)", code, exitInvalidCLI, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Cloudflare optimization is disabled") {
+		t.Errorf("empty probe configuration was not explained:\n%s", stderr.String())
+	}
+}
+
+func TestUnpinRemainsAvailableWhenProbeDomainsDisableOptimization(t *testing.T) {
+	fixture := newCDNFixture(t, 4, "104.16.1.1")
+	if err := os.WriteFile(fixture.identities, []byte("# no alternative probe domains\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	selector := state.Selector{}
+	if err := state.ReadJSON(fixture.selectorPath, &selector); err != nil {
+		t.Fatal(err)
+	}
+	selector.Mode = "manual"
+	if err := state.WriteJSONAtomic(fixture.selectorPath, selector); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	args := append([]string{"unpin"}, fixture.flags()...)
+	if code := runWithContext(t.Context(), args, &stdout, &stderr,
+		servicesFor(newStubProber(), threeCloudflareCandidates(), fixedMoment)); code != exitSuccess {
+		t.Fatalf("unpin exit = %d, want %d (stderr: %s)", code, exitSuccess, stderr.String())
+	}
+	if err := state.ReadJSON(fixture.selectorPath, &selector); err != nil {
+		t.Fatal(err)
+	}
+	if selector.Mode != "auto" {
+		t.Errorf("unpin left selector in mode %q, want auto", selector.Mode)
 	}
 }

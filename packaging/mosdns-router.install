@@ -65,6 +65,7 @@ packaging/systemd/mosdns-watchdog.timer          /usr/lib/systemd/system/mosdns-
 # rewriter, so that file ships with comments and no entries.
 configs/policy.yaml                            /etc/mosdns/policy.yaml
 packaging/config/force-ech-domains.txt          /etc/mosdns/force-ech-domains.txt
+packaging/config/cloudflare-probe-domains.txt   /etc/mosdns/cloudflare-probe-domains.txt
 packaging/config/cloudflare.txt                 /etc/mosdns/cloudflare.txt
 packaging/config/cloudfront-domains.yaml        /etc/mosdns/cloudfront-domains.yaml
 # The watchdog's setting: the switch for the one unattended action in this
