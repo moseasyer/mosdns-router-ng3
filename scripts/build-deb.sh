@@ -362,15 +362,16 @@ for unit in "$REPO"/packaging/systemd/*; do
 done
 
 # The documents an operator edits. policy.yaml is the committed output of
-# config.Marshal(config.Defaults()); the other three say in their own comments what
+# config.Marshal(config.Defaults()); the other four say in their own comments what
 # they are for. The forced-ECH list ships with comments and no entries, because a
 # zero-byte list is REFUSED by the response rewriter and a file of comments is how
 # this project ships "forcing off".
 place configs/policy.yaml /etc/mosdns/policy.yaml 644
 place packaging/config/force-ech-domains.txt /etc/mosdns/force-ech-domains.txt 644
 place packaging/config/cloudflare.txt /etc/mosdns/cloudflare.txt 644
+place packaging/config/cloudflare-probe-domains.txt /etc/mosdns/cloudflare-probe-domains.txt 644
 place packaging/config/cloudfront-domains.yaml /etc/mosdns/cloudfront-domains.yaml 644
-# The watchdog's setting, at 0644 like the four above and a conffile like all of
+# The watchdog's setting, at 0644 like the five above and a conffile like all of
 # them. It is placed here rather than generated, and the two numbers in it are
 # the shipped defaults the program also holds: a case reads this file and the
 # program's constants and requires them equal, because a switch whose default
