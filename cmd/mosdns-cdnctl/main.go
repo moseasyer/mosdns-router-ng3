@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -338,7 +339,7 @@ const (
 	defaultPolicyPath             = "/etc/mosdns/policy.yaml"
 	defaultUserCandidatesPath     = "/etc/mosdns/cloudflare.txt"
 	defaultCloudFrontProfilesPath = "/etc/mosdns/cloudfront-domains.yaml"
-	defaultIdentityDomainsPath    = "/etc/mosdns/force-ech-domains.txt"
+	defaultIdentityDomainsPath    = "/etc/mosdns/cloudflare-probe-domains.txt"
 	defaultRepresentativeDomain   = "speed.cloudflare.com"
 	defaultSelectorPath           = optimizer.DefaultSelectorPath
 	defaultBandwidthBudgetPath    = optimizer.DefaultBudgetPath
@@ -380,6 +381,9 @@ type cdnOptions struct {
 	rangesCache    string
 	report         string
 	apply          bool
+	// allowEmptyProbeDomains is reserved for unpin, which only restores automatic
+	// selection and does not run optimization or publish a new address.
+	allowEmptyProbeDomains bool
 	// argument is the command's positional argument: the report to apply, or the
 	// address to pin. It is empty for test and unpin.
 	argument string
@@ -409,7 +413,7 @@ func parseCDNOptions(name string, args []string, positional int) (cdnOptions, er
 	flags.StringVar(&options.health, "health", defaultHealthPath, "path to the winner health document")
 	flags.StringVar(&options.controlLock, "control-lock", defaultControlLockPath, "path to the shared control lock")
 	flags.StringVar(&options.profiles, "profiles", defaultCloudFrontProfilesPath, "path to the CloudFront profile document")
-	flags.StringVar(&options.identities, "identity-domains", defaultIdentityDomainsPath, "path to the newline-separated hostnames a global address is proved against")
+	flags.StringVar(&options.identities, "identity-domains", defaultIdentityDomainsPath, "path to exact alternative HTTPS identity-probe hostnames for Cloudflare candidates")
 	flags.StringVar(&options.candidates, "candidates", defaultUserCandidatesPath, "path to the user's own candidate list")
 	flags.StringVar(&options.representative, "representative-domain", defaultRepresentativeDomain, "the provider domain a global address is proved against")
 	flags.StringVar(&options.rangesURL, "ranges-url", defaultCloudflareRangesURL, "the published Cloudflare range document")
@@ -533,7 +537,7 @@ type cdnWorld struct {
 	prober optimizer.Prober
 	// profiles keeps the two kinds of identity profile apart, because a proof is
 	// held to one or the other and never to both: the global profiles are the
-	// provider's representative domain and the forced-ECH domains, and each
+	// required representative domain and the alternative probe domains, and each
 	// CloudFront rule is the only profile its own hostname may be proved against.
 	// A Cloudflare anycast address cannot present a chain for a CloudFront
 	// hostname, and the CloudFront mapping is per-hostname, so a global address is
@@ -544,7 +548,7 @@ type cdnWorld struct {
 	cloudFrontRules []candidate.CloudFrontProfile
 }
 
-// loadCDNConfig reads the policy, the identity profiles, the forced-ECH domains and
+// loadCDNConfig reads the policy, the identity profiles, the Cloudflare probe domains and
 // the prober a command works through, and builds nothing that measures.
 //
 // This is buildCDNWorld without the runner, and it is its own function because one
@@ -577,15 +581,40 @@ func loadCDNConfig(options cdnOptions, services services) (cdnWorld, error) {
 	if err != nil {
 		return world, err
 	}
-	// The provider's representative domain leads the list, so a refusal names it
-	// first, and identityProfiles collapses it with a name the list also carries:
-	// two spellings of one hostname are one profile, and proving the same thing
-	// twice would double the final gate's hold of the control lock.
-	profiles, err := identityProfiles(append([]string{options.representative}, domains...))
+	// Wildcard entries do not name one concrete TLS identity and therefore cannot
+	// be used as probes. A Cloudflare optimizer without at least one exact
+	// additional hostname is deliberately disabled rather than silently falling
+	// back to the representative hostname alone.
+	additional, err := identityProfiles(domains)
 	if err != nil {
 		return world, err
 	}
-	world.profiles = optimizer.Profiles{Global: profiles, ByHostname: profilesByHostname(world.cloudFrontRules)}
+	if len(additional) == 0 && !options.allowEmptyProbeDomains {
+		return world, fmt.Errorf("Cloudflare optimization is disabled: %s must contain at least one exact hostname (not only comments, blanks or wildcard patterns)", options.identities)
+	}
+	representative, err := identityProfiles([]string{options.representative})
+	if err != nil {
+		return world, err
+	}
+	if len(representative) != 1 {
+		return world, fmt.Errorf("representative domain %q does not name one usable identity profile", options.representative)
+	}
+	// A repeated representative name is not an additional identity domain and
+	// must not satisfy the alternative-group requirement by proving the same host.
+	additional = slices.DeleteFunc(additional, func(profile candidate.ProbeProfile) bool {
+		return strings.EqualFold(profile.Hostname, representative[0].Hostname)
+	})
+	if len(additional) == 0 && !options.allowEmptyProbeDomains {
+		return world, fmt.Errorf("Cloudflare optimization is disabled: %s must contain at least one exact hostname other than %s", options.identities, representative[0].Hostname)
+	}
+	// The representative hostname is mandatory. Additional configured hostnames
+	// form an alternative group: one successful ECH identity proof is sufficient.
+	required := representative
+	profiles := append(append([]candidate.ProbeProfile(nil), required...), additional...)
+	world.profiles = optimizer.Profiles{
+		Global: profiles, GlobalRequired: required, GlobalAny: additional,
+		ByHostname: profilesByHostname(world.cloudFrontRules),
+	}
 	world.prober = services.newProber()
 	return world, nil
 }
@@ -628,14 +657,12 @@ func readCloudFrontProfiles(path string) ([]candidate.CloudFrontProfile, error) 
 	return profiles, nil
 }
 
-// readDomainList reads the newline-separated hostnames a global address is proved
-// against. The shape is the forced-ECH domain list's: one name per line, a line
-// whose first non-space character is # is a comment, and a blank line is nothing.
-// The forced-ECH domains are the names a Cloudflare address has to serve besides
-// the provider's own, because a user on one of them would have every query
-// rewritten to it. A subdomain pattern is read here too and is left in the list
-// for identityProfiles to skip, because the file is the same one the rewriter
-// reads and this reader must not be a second, disagreeing parser of its syntax.
+// readDomainList reads the newline-separated alternative hostnames a global
+// address is proved against. One hostname per line; lines whose first non-space
+// character is # are comments, and blank lines are ignored. This file is
+// independent of force-ech-domains.txt: it controls only the
+// optimizer's alternative identity probes. Wildcard patterns are accepted by the
+// shared syntax reader but skipped when concrete TLS probe profiles are built.
 func readDomainList(path string) ([]string, error) {
 	contents, err := os.ReadFile(path)
 	if err != nil {
@@ -679,8 +706,8 @@ func readDomainList(path string) ([]string, error) {
 //
 // A subdomain pattern is skipped. It is a rule about every name below a base and
 // there is no single hostname for a certificate to name, so it names nothing an
-// identity proof could check; the representative domain and every exact entry are
-// what prove a global address answers. The pattern still reaches the rewriter,
+// identity proof could check; the representative domain and the exact entries in the
+// separate Cloudflare probe-domain file prove a global address answers. The pattern still reaches the rewriter,
 // which is the component that has to act on it.
 func identityProfiles(domains []string) ([]candidate.ProbeProfile, error) {
 	profiles := make([]candidate.ProbeProfile, 0, len(domains))
@@ -810,10 +837,12 @@ func runCDNTest(ctx context.Context, args []string, stdout, stderr io.Writer, se
 		return exitStateUnavailable
 	}
 	input := optimizer.Input{
-		Cloudflare:         collected.Candidates,
-		CloudflareProfiles: world.profiles.Global,
-		CloudFrontRules:    world.cloudFrontRules,
-		Stale:              collected.Stale,
+		Cloudflare:                    collected.Candidates,
+		CloudflareProfiles:            world.profiles.Global,
+		CloudflareRequiredProfiles:    world.profiles.GlobalRequired,
+		CloudflareAlternativeProfiles: world.profiles.GlobalAny,
+		CloudFrontRules:               world.cloudFrontRules,
+		Stale:                         collected.Stale,
 	}
 	// The selector is read without the control lock, deliberately. A report-only
 	// run has to be possible while a pin or a health check is publishing, so the
@@ -1006,6 +1035,9 @@ func runCDNUnpin(args []string, stdout, stderr io.Writer, services services) int
 		writeCLIError(stderr, "unpin: --report is for test and apply, which measure something")
 		return exitInvalidCLI
 	}
+	// Unpin only restores automatic selection; it does not choose or publish an
+	// address. Keep this recovery command available while optimization is disabled.
+	options.allowEmptyProbeDomains = true
 	world, err := buildCDNWorld(options, services)
 	if err != nil {
 		writeCLIError(stderr, "unpin: %v", err)
@@ -1177,7 +1209,7 @@ func writePartialReport(options cdnOptions, report optimizer.Report, stdout, std
 // threshold. It is the two-minute timer's command and the only one whose job is to
 // take an address out of service.
 //
-// It reads the same policy, selector, identity profiles and forced-ECH domains the
+// It reads the same policy, selector, identity profiles and Cloudflare probe domains the
 // other CDN commands read, and it charges no bandwidth: a check that decides whether
 // the address in service may stay there must not be able to spend the day, and the
 // uncharged body bytes it does read are reported on stdout because nothing on disk

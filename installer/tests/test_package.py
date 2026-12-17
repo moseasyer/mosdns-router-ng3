@@ -104,9 +104,9 @@ CONFIG_DIRECTORY = "/etc/mosdns"
 MAN_ROOT = "/usr/share/man"
 DEBIAN = "/DEBIAN"
 
-# The seven documents an operator edits, and the two generated ones among them. All
-# seven are conffiles, so an upgrade asks before replacing any of them. The
-# seventh is the watchdog's setting, and it is a conffile for that reason twice
+# The eight documents an operator edits, and the two generated ones among them. All
+# eight are conffiles, so an upgrade asks before replacing any of them. The
+# eighth is the watchdog's setting, and it is a conffile for that reason twice
 # over: an upgrade that silently replaced `automatic: false` with the shipped
 # `true` would hand a machine with a working resolver to the one unattended action
 # in this package, on the upgrade that was meant to be uneventful.
@@ -115,6 +115,7 @@ EDITABLE_DOCUMENTS = (
     CONFIG_DIRECTORY + "/dnscrypt-proxy.toml",
     CONFIG_DIRECTORY + "/policy.yaml",
     CONFIG_DIRECTORY + "/force-ech-domains.txt",
+    CONFIG_DIRECTORY + "/cloudflare-probe-domains.txt",
     CONFIG_DIRECTORY + "/cloudflare.txt",
     CONFIG_DIRECTORY + "/cloudfront-domains.yaml",
     CONFIG_DIRECTORY + "/watchdog.yaml",
@@ -3151,7 +3152,7 @@ class PinnedRangeSnapshotTests(_Staged):
         self.assertIn(
             "cloudflare-ranges", conffiles,
             "packaging/debian/conffiles does not mention the range pair at all, so the next reader "
-            "sees seven conffiles, no range pair, and no reason -- and adds it",
+            "sees eight conffiles, no range pair, and no reason -- and adds it",
         )
         # Lower-cased for the prose assertion, because this is a comment in a
         # Debian control file rather than roff: it shouts the consequence, and
@@ -3942,6 +3943,26 @@ class ShippedDocumentTests(_Staged):
                         phrase, text,
                         f"{where} does not say {phrase!r}, and an operator reading only this file would run Firefox with both settings on the unsafe side",
                     )
+
+
+    def test_the_cloudflare_probe_domain_file_ships_empty_and_documented(self):
+        """The optimizer must not silently use only its representative hostname.
+        Its additional identity list is a separate operator-owned conffile and is
+        deliberately shipped without active entries, so optimization is disabled
+        until the operator supplies at least one exact hostname."""
+        text = self.read(CONFIG_DIRECTORY + "/cloudflare-probe-domains.txt")
+        entries = [
+            line.split("#", 1)[0].strip()
+            for line in text.splitlines()
+        ]
+        self.assertEqual(
+            [entry for entry in entries if entry], [],
+            "the shipped Cloudflare probe list enables optimization without an operator-selected hostname",
+        )
+        self.assertIn("speed.cloudflare.com", text)
+        self.assertIn("at least ONE", text)
+        self.assertIn("force-ech-domains.txt", text)
+        self.assertTrue(text.endswith("\n"), "the Cloudflare probe list has no trailing newline")
 
     def test_the_user_candidate_and_profile_files_ship_empty_but_documented(self):
         """The candidate list is empty because there is nothing to measure, and the

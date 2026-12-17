@@ -50,9 +50,10 @@
 // that domain, and a health check can never be the thing that unblocks it: nothing
 // here writes an input the branch reads except the selector's winner, and a verdict
 // is not an input to it. What a health check does is move the resolver onto an
-// address that has been proved to serve every forced-ECH domain - that is exactly
-// what the fallback's proof covers, because a global address is held to the global
-// profiles and those are the representative domain plus every forced-ECH domain - so
+// address that has passed the required representative-domain proof and at least one
+// configured alternative identity probe - that is exactly what the fallback's proof
+// covers, because the health check and the final publication gate share the same
+// required/alternative profile groups - so
 // a domain the rewriter had to block because the winner had stopped serving it
 // becomes serviceable again, and only ever against an address something proved.
 //
@@ -398,7 +399,7 @@ func NewChecker(prober Prober, options Options) (*Checker, error) {
 	if options.FailureThreshold <= 0 {
 		return nil, fmt.Errorf("FailureThreshold must be greater than zero, got %d", options.FailureThreshold)
 	}
-	if len(options.Profiles.Global) == 0 && len(options.Profiles.ByHostname) == 0 {
+	if len(options.Profiles.Global) == 0 && len(options.Profiles.GlobalRequired) == 0 && len(options.Profiles.GlobalAny) == 0 && len(options.Profiles.ByHostname) == 0 {
 		return nil, errors.New("a health check needs at least one identity profile: without one nothing could be proved")
 	}
 	if options.Now == nil {
@@ -911,7 +912,8 @@ func (c *Checker) proveSubject(ctx context.Context, subject candidate.Candidate)
 		report.Detail = fmt.Sprintf("%s cannot be proved: %v", report.Address, err)
 		return report
 	}
-	applicable := c.options.Profiles.ForSubject(subject)
+	required, alternatives := c.options.Profiles.ProofGroups(subject)
+	applicable := append(append([]candidate.ProbeProfile(nil), required...), alternatives...)
 	if len(applicable) == 0 {
 		report.Verdict = VerdictFailed
 		report.Detail = fmt.Sprintf("no identity profile names %s, so nothing proved it", describeSubject(subject))
@@ -921,21 +923,12 @@ func (c *Checker) proveSubject(ctx context.Context, subject candidate.Candidate)
 	answers := make([]proofAnswer, len(applicable))
 	parallelFor(ctx, len(applicable), c.options.ProofConcurrency, func(index int) {
 		metrics, err := c.prober.HTTPS(ctx, subject, healthProfile(applicable[index]))
-		// Each answer owns its own slot: no two workers write the same element, and
-		// the bytes are carried in the slot rather than added to a shared counter, so
-		// the total does not depend on which worker finished first.
-		//
-		// The bytes are carried rather than dropped because an identity proof is
-		// deliberately outside the daily budget: the refused proof - the one that spent
-		// bytes and published nothing - is exactly the case whose cost would otherwise
-		// go unrecorded, and the sum below adds them all before any error is looked at.
 		answers[index] = proofAnswer{dispatched: true, bytes: metrics.BodyBytes, err: err}
 	})
-	// Summed before the verdict, whatever the answers say.
 	for _, answer := range answers {
 		report.Bytes += answer.bytes
 	}
-	report.Verdict, report.Detail = decideVerdict(ctx, subject, answers)
+	report.Verdict, report.Detail = decideVerdict(ctx, subject, answers, len(required))
 	return report
 }
 
@@ -944,7 +937,11 @@ func (c *Checker) proveSubject(ctx context.Context, subject candidate.Candidate)
 // costs a wave for each wave either of them needs.
 func (c *Checker) passTimeout(mappings int) time.Duration {
 	limit := c.options.ProofConcurrency
-	waves := wavesFor(len(c.options.Profiles.Global), limit) + wavesFor(mappings, limit)
+	globalProfiles := len(c.options.Profiles.Global)
+	if globalProfiles == 0 {
+		globalProfiles = len(c.options.Profiles.GlobalRequired) + len(c.options.Profiles.GlobalAny)
+	}
+	waves := wavesFor(globalProfiles, limit) + wavesFor(mappings, limit)
 	if waves < 1 {
 		waves = 1
 	}
@@ -1025,44 +1022,61 @@ func parallelFor(ctx context.Context, count, limit int, body func(index int)) {
 //     answer, and noticing that is what a health check is for.
 //  3. Everything else is healthy, which is reachable only when every profile of the
 //     group was dispatched and none of them refused.
-func decideVerdict(ctx context.Context, subject candidate.Candidate, answers []proofAnswer) (Verdict, string) {
-	dispatched := 0
-	incomplete := false
-	for _, answer := range answers {
+func decideVerdict(ctx context.Context, subject candidate.Candidate, answers []proofAnswer, requiredCounts ...int) (Verdict, string) {
+	requiredCount := len(answers) // historical behavior: every profile is required
+	if len(requiredCounts) > 0 {
+		requiredCount = requiredCounts[0]
+	}
+	if requiredCount < 0 || requiredCount > len(answers) {
+		return VerdictFailed, "identity proof configuration is inconsistent"
+	}
+	for index, answer := range answers[:requiredCount] {
 		if !answer.dispatched {
-			incomplete = true
-			continue
+			return incompleteVerdict(ctx, subject, index+1, requiredCount, "a required profile was never attempted")
 		}
-		dispatched++
-		switch {
-		case answer.err == nil:
-			continue
-		case errors.Is(answer.err, context.Canceled):
-			// The caller went away. That is not a statement about the host, so it
-			// can neither fail the address nor vouch for it.
-			incomplete = true
-		default:
-			// The prober's own message names the profile hostname and the address
-			// it was asked about, so it is carried as it stands: repeating it here
-			// would make an operator read the same sentence twice.
+		if answer.err != nil {
+			if errors.Is(answer.err, context.Canceled) {
+				return VerdictUnknown, answer.err.Error()
+			}
 			return VerdictFailed, answer.err.Error()
 		}
 	}
-	if !incomplete {
+	alternatives := answers[requiredCount:]
+	if len(alternatives) == 0 {
 		return VerdictHealthy, ""
 	}
-	reached := fmt.Sprintf("%d of the %d profiles it is held to", dispatched, len(answers))
-	switch {
-	case errors.Is(ctx.Err(), context.Canceled):
-		return VerdictUnknown, fmt.Sprintf("the proof of %s was cut short after %s", subject.IP, reached)
-	case ctx.Err() == nil:
-		// A profile gave up on a walk this check never cut short. It is still not
-		// knowledge of the host, so it is still "we do not know" rather than a
-		// verdict, and the detail says which of the two it was.
-		return VerdictUnknown, fmt.Sprintf("the proof of %s stopped after %s because a profile was cancelled", subject.IP, reached)
-	default:
-		return VerdictFailed, fmt.Sprintf("%s was proved against only %s: %v", subject.IP, reached, ctx.Err())
+	for _, answer := range alternatives {
+		if answer.dispatched && answer.err == nil {
+			return VerdictHealthy, ""
+		}
 	}
+	for _, answer := range alternatives {
+		if answer.dispatched && errors.Is(answer.err, context.Canceled) {
+			return VerdictUnknown, answer.err.Error()
+		}
+	}
+	for _, answer := range alternatives {
+		if !answer.dispatched {
+			return incompleteVerdict(ctx, subject, requiredCount+1, len(answers), "an alternative profile was never attempted and none passed")
+		}
+	}
+	for _, answer := range alternatives {
+		if answer.err != nil {
+			return VerdictFailed, "none of the alternative identity domains passed: " + answer.err.Error()
+		}
+	}
+	return VerdictFailed, "none of the alternative identity domains passed"
+}
+
+func incompleteVerdict(ctx context.Context, subject candidate.Candidate, reached, total int, reason string) (Verdict, string) {
+	detail := fmt.Sprintf("the proof of %s reached %d of %d profiles: %s", subject.IP, reached, total, reason)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return VerdictUnknown, detail
+	}
+	if ctx.Err() == nil {
+		return VerdictUnknown, detail
+	}
+	return VerdictFailed, detail + ": " + ctx.Err().Error()
 }
 
 // healthProfile is the profile a health check proves an address with, and the one

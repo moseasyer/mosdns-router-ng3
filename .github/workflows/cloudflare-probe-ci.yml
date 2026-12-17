@@ -1,0 +1,38 @@
+name: cloudflare-probe-ci
+
+on:
+  push:
+    branches:
+      - feat/cloudflare-probe-domains
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go tests and vet
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify formatting
+        run: |
+          set -euo pipefail
+          gofmt -d cmd/mosdns-cdnctl/main.go internal/health/checker.go internal/health/identity_groups_test.go internal/optimizer/runner.go
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
+          if [ -n "$unformatted" ]; then
+            echo "gofmt would rewrite:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Vet
+        run: go vet ./...
+      - name: Test and compile all packages
+        run: go test ./...

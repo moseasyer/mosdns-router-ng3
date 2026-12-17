@@ -364,11 +364,16 @@ A mistake refuses the whole file and keeps the last valid list. Ships with no
 entries, and carries a comment line rather than being zero bytes because a
 zero\-byte list is refused.
 .PP
-A pattern is not an identity profile. The CDN measurement proves an address
-against the representative domain and every exact entry, because a certificate
-has to name one hostname and a pattern names none; a pattern still forces ECH in
-the response rewriter. List a name exactly as well if the identity proof must
-cover it.
+A pattern is not an identity profile. Forced-ECH entries control rewriting only.
+The Cloudflare CDN optimizer always requires
+.B speed.cloudflare.com
+and reads additional alternative identity-probe hostnames from
+.IR /etc/mosdns/cloudflare-probe-domains.txt .
+At least one exact hostname in that file must pass; individual failures are
+tolerated when another configured hostname passes. This probe list is independent
+of
+.IR /etc/mosdns/force-ech-domains.txt .
+
 .PP
 No restart is needed to edit this file: the rewriter reads it about twice a second,
 so a new entry is in force immediately. /etc/mosdns/policy.yaml is the file that

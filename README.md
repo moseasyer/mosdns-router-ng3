@@ -80,8 +80,10 @@ source commit explicitly. `sha256sum -c` catches a damaged download. If any chec
 fails, do not install the file.
 
 See `man 8 mosdns-router`, `man 1 mosdns-cdnctl`, and the comments in
-`/etc/mosdns/policy.yaml` and `/etc/mosdns/force-ech-domains.txt` for the
-operator-facing details, including the force-ECH exact and subdomain forms.
+`/etc/mosdns/policy.yaml`, `/etc/mosdns/force-ech-domains.txt` and
+`/etc/mosdns/cloudflare-probe-domains.txt` for operator-facing details. The
+force-ECH list controls ECH rewriting; the separate Cloudflare probe list controls
+which additional hostnames the CDN optimizer verifies.
 
 ## Building and testing
 

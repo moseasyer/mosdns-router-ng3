@@ -1,0 +1,26 @@
+# mosdns-router Cloudflare optimizer identity-probe domains.
+#
+# This file is independent of force-ech-domains.txt. It does NOT enable or
+# disable forced ECH rewriting; it only controls the optimizer's additional
+# HTTPS identity checks for Cloudflare candidate IP addresses.
+#
+# Add one exact hostname per line. For each candidate, the optimizer always
+# checks speed.cloudflare.com (required), then checks these names as alternatives:
+# at least ONE additional hostname must pass. A failed additional hostname does
+# not reject an IP if another additional hostname passes.
+#
+# Wildcard patterns do not name one TLS identity and are ignored here. Comments
+# and blank lines are ignored. At least one exact hostname is required; if this
+# file contains no exact hostnames, Cloudflare automatic IP optimization,
+# apply/pin and health-check commands refuse to run rather than publishing an
+# address without the configured additional identity proof.
+#
+# Example:
+# example.com
+# www.example.net
+#
+# Choose names that are expected to be served by the Cloudflare edge you use.
+# The probe uses HTTPS with ECH, certificate verification, matching SNI and Host,
+# and /cdn-cgi/trace; a response body containing "error" is refused.
+#
+# This file is a dpkg conffile. Add your own exact hostnames below.

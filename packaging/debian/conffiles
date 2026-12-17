@@ -1,6 +1,6 @@
 # The documents an operator may edit, and the two of them that are GENERATED.
 #
-# All seven are conffiles, and all seven for the same reason: an upgrade must not
+# All eight are conffiles, and all eight for the same reason: an upgrade must not
 # replace a file a person changed without dpkg asking. The two generated documents
 # are here rather than left to dpkg's defaults because an operator is EXPECTED to
 # edit one of them -- a custom DNSCrypt stamp set lives in dnscrypt-proxy.toml --
@@ -45,6 +45,7 @@
 /etc/mosdns/dnscrypt-proxy.toml
 /etc/mosdns/policy.yaml
 /etc/mosdns/force-ech-domains.txt
+/etc/mosdns/cloudflare-probe-domains.txt
 /etc/mosdns/cloudflare.txt
 /etc/mosdns/cloudfront-domains.yaml
 /etc/mosdns/watchdog.yaml

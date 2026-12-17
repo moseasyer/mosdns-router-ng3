@@ -25,12 +25,12 @@
 # refuses the whole file and keeps the last valid list, rather than forcing ECH
 # for a name you did not write.
 #
-# A PATTERN IS NOT AN IDENTITY PROFILE. mosdns-cdnctl proves a global address
-# against the representative domain and every EXACT entry on this list, because a
-# certificate has to name one hostname and a pattern names none. A wildcard still
-# forces ECH in the rewriter; it just adds nothing to the set of names an address
-# is proved against. If you need the identity proof to cover a name, list it
-# exactly as well.
+# A PATTERN IS NOT AN IDENTITY PROFILE. This file controls forced-ECH rewriting
+# only. It is NOT used by the Cloudflare IP optimizer to decide which hostnames
+# an edge must serve. That optimizer always requires speed.cloudflare.com and
+# reads its additional alternative probe hostnames from the separate
+# /etc/mosdns/cloudflare-probe-domains.txt file. Add a name there if you want it
+# included in the optimizer's identity checks; adding it here only forces ECH.
 #
 # The shipped file is empty OF ENTRIES ON PURPOSE, and it carries this comment
 # rather than being zero bytes, because a zero-byte list is REFUSED by the
