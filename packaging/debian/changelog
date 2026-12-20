@@ -1,3 +1,14 @@
+mosdns-router (0.5.4) unstable; urgency=medium
+
+  * Ship and preserve cloudflare-probe-domains.txt as an explicit dpkg
+    conffile, and make the package assertion independently verify that the
+    file is both declared and present in the package payload.
+  * Keep the Cloudflare optimizer's additional HTTPS identity proof separate
+    from force-ech-domains.txt. The package version is advanced so this
+    source revision can be published under a new immutable release tag.
+
+ -- mosdns-router maintainers <mosdns-router@localhost>  Sun, 20 Dec 2026 00:00:00 +0000
+
 mosdns-router (0.5.3) unstable; urgency=medium
 
   * A source that publishes a different ECHConfigList under the same public
