@@ -61,7 +61,7 @@ jobs:
       actions: read
     steps:
       - name: the source, and its tags
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # Full history because the tag this creates has to point at a commit, and
           # a commit the artifact records. A shallow clone cannot resolve either.
@@ -99,7 +99,7 @@ jobs:
         # creates the Release. Handing the bytes over as an artifact of THIS run is how
         # the two disjoint scopes meet, and it copies rather than rebuilds: the package
         # promoted is the package the chosen run produced.
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fetched
           path: |
@@ -120,12 +120,12 @@ jobs:
       attestations: read
     steps:
       - name: the source, and its tags
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
 
       - name: the package the fetch job brought
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: fetched
           path: pkg
