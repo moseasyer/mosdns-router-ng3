@@ -19,7 +19,7 @@
 #   the control Version vs PACKAGE_VERSION   0.1.0 and 0.2.0 in one tree, and no
 #                                           test caught it because nothing compared
 #                                           them; found by RUNNING a build
-#   the seven conffiles                      dpkg replaces an edited conffile on
+#   the eight conffiles                      dpkg replaces an edited conffile on
 #                                           upgrade without asking, so its absence
 #                                           is silent data loss
 #   maintainer script modes                  a non-executable one makes install do
@@ -89,6 +89,9 @@ for f in /etc/mosdns/mosdns.yaml /etc/mosdns/dnscrypt-proxy.toml \
 	/etc/mosdns/watchdog.yaml; do
 	grep -qx "$f" "$ctl/conffiles" || fail "$f is not a conffile"
 done
+# The conffile declaration alone is not enough: the payload must carry the file too.
+dpkg-deb --fsys-tarfile "$deb" | tar -tf - | grep -qx './etc/mosdns/cloudflare-probe-domains.txt' \
+	|| fail "the package does not ship /etc/mosdns/cloudflare-probe-domains.txt"
 
 # A maintainer script that is not executable is a package whose install silently
 # does nothing on some dpkg versions. dpkg-deb writes the member names as
