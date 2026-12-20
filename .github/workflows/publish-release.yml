@@ -56,22 +56,40 @@ jobs:
     name: fetch the built package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      run_id: ${{ steps.normalize.outputs.run_id }}
     permissions:
       contents: read
       actions: read
     steps:
       - name: the source, and its tags
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # Full history because the tag this creates has to point at a commit, and
           # a commit the artifact records. A shallow clone cannot resolve either.
           fetch-depth: 0
 
+      - name: validate and normalize the build run ID
+        id: normalize
+        env:
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          run_id="$INPUT_RUN_ID"
+          if [[ "$run_id" =~ ^https://github\.com/[^/]+/[^/]+/actions/runs/([0-9]+)(/.*)?$ ]]; then
+            run_id="${BASH_REMATCH[1]}"
+          fi
+          if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "run_id must be a numeric Actions run ID or its GitHub Actions URL." >&2
+            exit 2
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
       - name: the built package, from that run
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          RUN_ID: ${{ inputs.run_id }}
+          RUN_ID: ${{ steps.normalize.outputs.run_id }}
         run: |
           set -euo pipefail
           mkdir -p pkg
@@ -99,7 +117,7 @@ jobs:
         # creates the Release. Handing the bytes over as an artifact of THIS run is how
         # the two disjoint scopes meet, and it copies rather than rebuilds: the package
         # promoted is the package the chosen run produced.
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fetched
           path: |
@@ -120,12 +138,12 @@ jobs:
       attestations: read
     steps:
       - name: the source, and its tags
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
 
       - name: the package the fetch job brought
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: fetched
           path: pkg
@@ -190,12 +208,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-          RUN_ID: ${{ inputs.run_id }}
+          RUN_ID: ${{ needs.fetch.outputs.run_id }}
           # github.run_id, not github.job.run_id: the latter is not a valid context
           # property and rendered EMPTY, which put a bare ".../actions/runs/" in the
           # release notes -- a link to the list rather than to the run.
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.run_id }}
+          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ needs.fetch.outputs.run_id }}
         run: |
           set -euo pipefail
           deb=$(find pkg -name '*.deb' -type f | head -1)
