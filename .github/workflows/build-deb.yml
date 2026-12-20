@@ -39,9 +39,10 @@
 name: build-deb
 
 on:
-  # On demand only. A tag push deliberately does NOT trigger this: a tag is a
-  # publishing decision, and a build that fires because somebody tagged would put a
-  # package in front of a release nobody chose.
+  # Build every reviewed master commit automatically, but never publish it.
+  # Publishing remains a separate, explicit promotion decision.
+  push:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
