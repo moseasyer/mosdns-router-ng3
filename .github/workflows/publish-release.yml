@@ -72,7 +72,7 @@ jobs:
       - name: validate and normalize the build run ID
         id: normalize
         env:
-          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_RUN_ID: ${{ needs.fetch.outputs.run_id }}
         run: |
           set -euo pipefail
           run_id="$INPUT_RUN_ID"
