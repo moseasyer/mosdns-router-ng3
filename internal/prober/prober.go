@@ -18,6 +18,10 @@ import (
 	"mosdns-router/internal/measure"
 )
 
+// ECHConfigResolver obtains the ECHConfigList for one hostname. It is required
+// for global Cloudflare probes and is never consulted for CloudFront profiles.
+type ECHConfigResolver func(context.Context, string) ([]byte, error)
+
 // ByteBudget is the daily allowance a transfer reserves from before it reads
 // anything. Reserve persists the request, so the charge for a transfer that
 // never finishes is already on the books; Consume settles it with what was
@@ -33,10 +37,6 @@ import (
 // one-shot rule to be as safe. Pass that type; if a caller finds itself writing
 // another one, the settle semantics are being re-decided away from the budget
 // that owns the day.
-// ECHConfigResolver obtains the ECHConfigList for one hostname. It is required
-// for global Cloudflare probes and is never consulted for CloudFront profiles.
-type ECHConfigResolver func(context.Context, string) ([]byte, error)
-
 type ByteBudget interface {
 	// Reserve charges up to requested bytes and returns the amount reserved, or
 	// an error when the day cannot cover it.
