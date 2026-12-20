@@ -72,7 +72,7 @@ jobs:
       - name: validate and normalize the build run ID
         id: normalize
         env:
-          INPUT_RUN_ID: ${{ needs.fetch.outputs.run_id }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
         run: |
           set -euo pipefail
           run_id="$INPUT_RUN_ID"
@@ -208,7 +208,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
-          RUN_ID: ${{ inputs.run_id }}
+          RUN_ID: ${{ needs.fetch.outputs.run_id }}
           # github.run_id, not github.job.run_id: the latter is not a valid context
           # property and rendered EMPTY, which put a bare ".../actions/runs/" in the
           # release notes -- a link to the list rather than to the run.
