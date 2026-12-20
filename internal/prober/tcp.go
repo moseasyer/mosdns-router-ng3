@@ -49,6 +49,10 @@ type Options struct {
 	MaxIdentityBodyBytes int64
 	// Dialer opens connections; nil means the standard dialer.
 	Dialer Dialer
+	// ECHConfig resolves the HTTPS record for each Cloudflare probe hostname.
+	// A missing resolver or missing ECH record refuses the probe; no plaintext
+	// TLS fallback is permitted. CloudFront probes do not use this resolver.
+	ECHConfig ECHConfigResolver
 }
 
 // withDefaults fills in the numbers a caller left at zero.
@@ -94,8 +98,8 @@ type probeOptions struct {
 // roots it is checked against, and the floor version. A caller cannot reach any
 // of it, and the only way to have a different set of roots is newProber, which is
 // not exported.
-func (o probeOptions) clientConfig(hostname string) *tls.Config {
-	return &tls.Config{
+func (o probeOptions) clientConfig(hostname string, echConfigList []byte) *tls.Config {
+	config := &tls.Config{
 		// The name in the handshake is the one the profile names, so the
 		// certificate is checked against the name that will be published for the
 		// address rather than against whatever the address resolves to.
@@ -105,6 +109,11 @@ func (o probeOptions) clientConfig(hostname string) *tls.Config {
 		RootCAs:    o.RootCAs,
 		MinVersion: tls.VersionTLS12,
 	}
+	if len(echConfigList) > 0 {
+		config.MinVersion = tls.VersionTLS13
+		config.EncryptedClientHelloConfigList = append([]byte(nil), echConfigList...)
+	}
+	return config
 }
 
 // NetworkProber measures over real sockets. It holds no per-candidate state: a
