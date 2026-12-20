@@ -74,7 +74,7 @@ esac
 got=$(dpkg-deb --field "$deb" Version)
 test "$got" = "$want" || fail "control says Version $got, PACKAGE_VERSION is $want"
 
-# All seven are conffiles so an upgrade asks before replacing a file a person
+# All eight are conffiles so an upgrade asks before replacing a file a person
 # changed. dpkg reads this from DEBIAN/conffiles, not from a control field.
 ctl=$(mktemp -d "${TMPDIR:-/tmp}/mosdns-assert-deb.XXXXXX")
 trap 'rm -rf "$ctl"' EXIT
@@ -85,7 +85,7 @@ dpkg-deb -e "$deb" "$ctl" >/dev/null 2>&1 || fail "dpkg-deb -e refused the packa
 test -f "$ctl/conffiles" || fail "the package declares no conffiles at all"
 for f in /etc/mosdns/mosdns.yaml /etc/mosdns/dnscrypt-proxy.toml \
 	/etc/mosdns/policy.yaml /etc/mosdns/force-ech-domains.txt \
-	/etc/mosdns/cloudflare.txt /etc/mosdns/cloudfront-domains.yaml \
+	/etc/mosdns/cloudflare-probe-domains.txt /etc/mosdns/cloudflare.txt /etc/mosdns/cloudfront-domains.yaml \
 	/etc/mosdns/watchdog.yaml; do
 	grep -qx "$f" "$ctl/conffiles" || fail "$f is not a conffile"
 done
