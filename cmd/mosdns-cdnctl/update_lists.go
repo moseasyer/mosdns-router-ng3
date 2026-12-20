@@ -137,7 +137,7 @@ func productionServices() services {
 		documents:      productionDocumentPaths(),
 		documentOps:    defaultDocumentOps(),
 		reloadSystemd:  reloadSystemd,
-		newProber: func() optimizer.Prober {
+		newProber:      func() optimizer.Prober {
 			return networkProber{inner: prober.New(prober.Options{
 				ECHConfig: prober.NewDNSHTTPSResolver("127.0.0.1:53"),
 			})}
