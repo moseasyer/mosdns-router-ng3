@@ -35,6 +35,9 @@ own header that it is generated and by what.
 .SH QUICK REFERENCE
 .SS Listening ports
 All listeners bind to loopback only; none is reachable from another host.
+To see which process currently owns these sockets:
+.RB " sudo ss -lntup | grep -E ':(53|15352|15353|15354)([[:space:]]|$)'"
+A missing line means that listener is not currently bound.
 .TP
 .B 127.0.0.1:53/udp and 127.0.0.1:53/tcp
 Main DNS entry point. Domestic-list matches use the active NetworkManager
