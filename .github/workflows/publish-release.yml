@@ -56,6 +56,8 @@ jobs:
     name: fetch the built package
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      run_id: ${{ steps.normalize.outputs.run_id }}
     permissions:
       contents: read
       actions: read
@@ -67,11 +69,27 @@ jobs:
           # a commit the artifact records. A shallow clone cannot resolve either.
           fetch-depth: 0
 
+      - name: validate and normalize the build run ID
+        id: normalize
+        env:
+          INPUT_RUN_ID: ${{ needs.fetch.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          run_id="$INPUT_RUN_ID"
+          if [[ "$run_id" =~ ^https://github\\.com/[^/]+/[^/]+/actions/runs/([0-9]+)(/.*)?$ ]]; then
+            run_id="${BASH_REMATCH[1]}"
+          fi
+          if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "run_id must be a numeric Actions run ID or its GitHub Actions URL." >&2
+            exit 2
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
       - name: the built package, from that run
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          RUN_ID: ${{ inputs.run_id }}
+          RUN_ID: ${{ steps.normalize.outputs.run_id }}
         run: |
           set -euo pipefail
           mkdir -p pkg
@@ -195,7 +213,7 @@ jobs:
           # property and rendered EMPTY, which put a bare ".../actions/runs/" in the
           # release notes -- a link to the list rather than to the run.
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.run_id }}
+          SOURCE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ needs.fetch.outputs.run_id }}
         run: |
           set -euo pipefail
           deb=$(find pkg -name '*.deb' -type f | head -1)
