@@ -89,10 +89,8 @@ Then stop and disable the router, resolver and all scheduled jobs:
 .PP
 .RS
 .nf
-sudo systemctl disable --now \\
-  mosdns-router.service dnscrypt-proxy.service \\
-  mosdns-cdn-optimizer.timer mosdns-cdn-health.timer \\
-  mosdns-list-check.timer mosdns-watchdog.timer
+sudo systemctl stop mosdns-cdn-optimizer.service mosdns-cdn-health.service mosdns-list-check.service mosdns-watchdog.service
+sudo systemctl disable --now mosdns-router.service dnscrypt-proxy.service mosdns-cdn-optimizer.timer mosdns-cdn-health.timer mosdns-list-check.timer mosdns-watchdog.timer
 .fi
 .RE
 .PP
