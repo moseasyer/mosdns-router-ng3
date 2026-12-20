@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"mosdns-router/internal/candidate"
+	"mosdns-router/internal/echconfig"
 )
 
 // The identity probe is where a candidate becomes eligible, and every number here
@@ -311,21 +312,36 @@ func (p *NetworkProber) dialTLSFor(subject candidate.Candidate, profile candidat
 				return nil, fmt.Errorf("%s: resolver returned an empty ECHConfigList", profile.Hostname)
 			}
 		}
-		connection, err := p.dial(handshake, "tcp", target)
-		if err != nil {
-			return nil, err
-		}
-		client := tls.Client(connection, p.anchoring.clientConfig(profile.Hostname, echConfigList))
 		began := time.Now()
-		if err := client.HandshakeContext(handshake); err != nil {
+		for attempt := 0; attempt < 2; attempt++ {
+			connection, dialErr := p.dial(handshake, "tcp", target)
+			if dialErr != nil {
+				return nil, dialErr
+			}
+			client := tls.Client(connection, p.anchoring.clientConfig(profile.Hostname, echConfigList))
+			handshakeErr := client.HandshakeContext(handshake)
+			if handshakeErr == nil {
+				// The handshake is timed on its own, from the first handshake byte
+				// to completion, including a protocol-authorized ECH retry.
+				timings.tls = time.Since(began)
+				return client, nil
+			}
 			_ = connection.Close()
-			return nil, fmt.Errorf("%s at %s (ECH required=%t): %w", profile.Hostname, subject.IP, len(echConfigList) > 0, err)
+			var rejected *tls.ECHRejectionError
+			if attempt == 0 && len(echConfigList) > 0 && errors.As(handshakeErr, &rejected) && len(rejected.RetryConfigList) > 0 {
+				// The server's retry list is only considered after crypto/tls has
+				// authenticated the ECH rejection. Parse it with the same strict
+				// parser used for DNS-provided ECH before opening a fresh connection.
+				retry, parseErr := echconfig.Parse(rejected.RetryConfigList)
+				if parseErr != nil {
+					return nil, fmt.Errorf("%s: server supplied an invalid ECH retry config: %w", profile.Hostname, parseErr)
+				}
+				echConfigList = retry.Raw
+				continue
+			}
+			return nil, fmt.Errorf("%s at %s (ECH required=%t): %w", profile.Hostname, subject.IP, len(echConfigList) > 0, handshakeErr)
 		}
-		// The handshake is timed on its own, from the first handshake byte to
-		// the handshake completing, so a report can tell a slow connect from a
-		// slow handshake instead of reporting one number for both.
-		timings.tls = time.Since(began)
-		return client, nil
+		return nil, fmt.Errorf("%s at %s: ECH retry was exhausted", profile.Hostname, subject.IP)
 	}
 }
 
