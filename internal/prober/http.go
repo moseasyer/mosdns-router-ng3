@@ -297,15 +297,29 @@ func (p *NetworkProber) dialTLSFor(subject candidate.Candidate, profile candidat
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		handshake, cancel := context.WithTimeout(ctx, p.options.TLSHandshakeTimeout)
 		defer cancel()
+		var echConfigList []byte
+		if subject.Provider == candidate.ProviderCloudflare {
+			if p.options.ECHConfig == nil {
+				return nil, fmt.Errorf("%s: Cloudflare probe requires ECH, but no HTTPS-record resolver is configured", profile.Hostname)
+			}
+			var resolveErr error
+			echConfigList, resolveErr = p.options.ECHConfig(handshake, profile.Hostname)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("%s: obtain ECHConfigList: %w", profile.Hostname, resolveErr)
+			}
+			if len(echConfigList) == 0 {
+				return nil, fmt.Errorf("%s: resolver returned an empty ECHConfigList", profile.Hostname)
+			}
+		}
 		connection, err := p.dial(handshake, "tcp", target)
 		if err != nil {
 			return nil, err
 		}
-		client := tls.Client(connection, p.anchoring.clientConfig(profile.Hostname))
+		client := tls.Client(connection, p.anchoring.clientConfig(profile.Hostname, echConfigList))
 		began := time.Now()
 		if err := client.HandshakeContext(handshake); err != nil {
 			_ = connection.Close()
-			return nil, fmt.Errorf("%s at %s: %w", profile.Hostname, subject.IP, err)
+			return nil, fmt.Errorf("%s at %s (ECH required=%t): %w", profile.Hostname, subject.IP, len(echConfigList) > 0, err)
 		}
 		// The handshake is timed on its own, from the first handshake byte to
 		// the handshake completing, so a report can tell a slow connect from a
