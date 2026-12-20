@@ -32,6 +32,117 @@ for the policy in
 .IR /etc/mosdns/policy.yaml .
 A hand edit to it is an edit the next render overwrites, and the file says in its
 own header that it is generated and by what.
+.SH QUICK REFERENCE
+.SS Listening ports
+All listeners bind to loopback only; none is reachable from another host.
+.TP
+.B 127.0.0.1:53/udp and 127.0.0.1:53/tcp
+Main DNS entry point. Domestic-list matches use the active NetworkManager
+resolvers; all other names use the foreign DNSCrypt branch.
+.TP
+.B 127.0.0.1:15352/udp and 127.0.0.1:15352/tcp
+Domestic-only DNS entry point. Every query uses the domestic branch, regardless
+of whether the name matches the China domain list.
+.TP
+.B 127.0.0.1:15353/tcp
+Local DNSCrypt resolver used by the foreign branch.
+.TP
+.B 127.0.0.1:15354/tcp
+Loopback HTTP control API used by
+.BR mosdns-cdnctl (1)
+to flush the router's foreign cache. It is not a general-purpose remote API.
+.SS Check Cloudflare optimization
+.TP
+.B sudo mosdns-cdnctl status --selector /var/lib/mosdns/runtime/cdn-selector.json
+Show the selected address, selector mode and proof-expiry time. A proof expiry
+in the past means the selected address is no longer being rewritten into DNS
+answers.
+.TP
+.B sudo mosdns-cdnctl test
+Run a measurement and print its report without publishing a new address. This
+still consumes the configured bandwidth budget.
+.TP
+.B sudo mosdns-cdnctl test --apply
+Measure, perform the final identity proof and publish a winner when it qualifies.
+This is the same complete operation used by the scheduled optimizer.
+.TP
+.B systemctl status mosdns-cdn-optimizer.timer mosdns-cdn-health.timer
+Check whether measurement and two-minute health-check scheduling are active.
+.TP
+.B journalctl -u mosdns-cdn-optimizer.service -u mosdns-cdn-health.service -n 100 --no-pager
+Read recent measurement and health-check output. The optimizer is a oneshot
+service started by its timer; inspect the timer as well as the service.
+.SS Stop Cloudflare optimization only
+Run
+.B "sudo systemctl disable --now mosdns-cdn-optimizer.timer mosdns-cdn-health.timer"
+to stop future measurements and health checks without stopping DNS. The
+currently published proof expires after about five minutes; after that the
+router returns Cloudflare's original address and the optimization is no longer
+used. Re-enable both timers to resume automatic optimization.
+.SS Stop the whole package
+First run
+.B "sudo mosdns-cdnctl emergency-rollback"
+to restore the machine's recorded network DNS settings. Then stop and disable
+the package's services and timers:
+.PP
+.RS
+.nf
+sudo systemctl disable --now \\
+  mosdns-router.service dnscrypt-proxy.service \\
+  mosdns-cdn-optimizer.timer mosdns-cdn-health.timer \\
+  mosdns-list-check.timer mosdns-watchdog.timer
+.fi
+.RE
+.PP
+This disables automatic startup as well as stopping the units. It also stops
+local DNS service on ports 53 and 15352; do not do this unless the machine's
+DNS has first been restored to another resolver. It does not uninstall files
+or remove configuration and state. To remove the package, use
+.BR "apt remove mosdns-router" .
+.SS Configuration and state locations
+.TP
+.I /etc/mosdns/policy.yaml
+Authoritative routing, upstream, schedule and optimizer policy. Edit this file
+and run
+.B "sudo mosdns-cdnctl render"
+when generated routing or resolver documents must be refreshed.
+.TP
+.I /etc/mosdns/mosdns.yaml
+Generated router configuration; do not edit by hand.
+.TP
+.I /etc/mosdns/dnscrypt-proxy.toml
+DNSCrypt resolver configuration; generated, with operator-managed custom stamps.
+.TP
+.I /etc/mosdns/force-ech-domains.txt
+Forced-ECH domain rules. Independent of Cloudflare optimizer identity probes.
+.TP
+.I /etc/mosdns/cloudflare-probe-domains.txt
+Additional exact hostnames used to validate Cloudflare candidate IPs. The
+optimizer also requires speed.cloudflare.com; at least one exact hostname in
+this file must pass.
+.TP
+.I /etc/mosdns/cloudflare.txt
+Additional Cloudflare addresses and prefixes to measure.
+.TP
+.I /etc/mosdns/cloudfront-domains.yaml
+Per-hostname CloudFront candidate profiles.
+.TP
+.I /etc/mosdns/watchdog.yaml
+Controls the resolver watchdog and its unattended emergency rollback.
+.TP
+.I /var/lib/mosdns/runtime/
+Runtime state, including cdn-selector.json, ech-state.json, health.json and
+bandwidth-budget.json. These files are generated; do not edit them casually.
+.TP
+.I /var/lib/mosdns/lists/
+Published domain and Cloudflare prefix lists and their associated state.
+.TP
+.I /run/mosdns/
+Volatile runtime state, including DHCP-published upstreams and watchdog state.
+.TP
+.I /usr/share/mosdns-router/
+Package-supplied reference data, including pinned Cloudflare range snapshots
+and the China domain list.
 .SS The two branches
 There are two and there is no third. A name the pinned China list matches goes to
 the DNS servers NetworkManager has in use for that device, and every other name
