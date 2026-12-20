@@ -11,11 +11,6 @@ import (
 	"mosdns-router/internal/echconfig"
 )
 
-// ECHConfigResolver obtains the ECHConfigList for one exact probe hostname.
-// The returned bytes are the HTTPS RR's ech SvcParamValue, including its
-// two-byte list-length prefix.
-type ECHConfigResolver func(context.Context, string) ([]byte, error)
-
 // NewDNSHTTPSResolver returns a resolver that obtains ECH from the HTTPS RR
 // served by the supplied DNS endpoint. It deliberately does not fall back to
 // A/AAAA lookup or ordinary TLS: absence of a valid ECH parameter is a refusal.
