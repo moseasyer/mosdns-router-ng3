@@ -50,9 +50,19 @@ type Options struct {
 	// Dialer opens connections; nil means the standard dialer.
 	Dialer Dialer
 	// ECHConfig resolves the HTTPS record for each Cloudflare probe hostname.
-	// A missing resolver or missing ECH record refuses the probe; no plaintext
-	// TLS fallback is permitted. CloudFront probes do not use this resolver.
+	// It is consulted only when ForceECH is enabled. CloudFront probes do not
+	// use this resolver.
 	ECHConfig ECHConfigResolver
+	// ForceECH requires ECH for Cloudflare identity and download probes. A nil
+	// value preserves the historical strict behavior; false explicitly allows
+	// ordinary certificate-verified TLS when ECH is unavailable or unwanted.
+	ForceECH *bool
+}
+
+// forceECH reports whether Cloudflare probes must negotiate ECH. Nil preserves
+// the original fail-closed behavior for callers that have not set the switch.
+func (o Options) forceECH() bool {
+	return o.ForceECH == nil || *o.ForceECH
 }
 
 // withDefaults fills in the numbers a caller left at zero.
