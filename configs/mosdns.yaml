@@ -83,6 +83,9 @@ plugins:
     type: sequence
     args:
       - matches:
+          - qname $force_foreign_domains
+        exec: goto foreign_path
+      - matches:
           - qname $cn_domains
         exec: goto cn_path
       - exec: goto foreign_path
