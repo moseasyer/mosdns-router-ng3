@@ -45,6 +45,7 @@
 /etc/mosdns/dnscrypt-proxy.toml
 /etc/mosdns/policy.yaml
 /etc/mosdns/force-ech-domains.txt
+/etc/mosdns/force-foreign-domains.txt
 /etc/mosdns/cloudflare-probe-domains.txt
 /etc/mosdns/cloudflare.txt
 /etc/mosdns/cloudfront-domains.yaml
