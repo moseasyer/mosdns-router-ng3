@@ -1439,7 +1439,6 @@ func TestRoutingSplitSendsEachNameToOnlyItsOwnBranch(t *testing.T) {
 	assertRaced(t, "one "+foreignName, after.foreign, 1)
 }
 
-
 // TestForceForeignOverridesChinaList follows a name that is present in the
 // China list but explicitly listed for foreign routing. The override must win,
 // and the query must reach only the foreign resolver.
