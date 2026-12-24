@@ -368,6 +368,7 @@ done
 # this project ships "forcing off".
 place configs/policy.yaml /etc/mosdns/policy.yaml 644
 place packaging/config/force-ech-domains.txt /etc/mosdns/force-ech-domains.txt 644
+place packaging/config/force-foreign-domains.txt /etc/mosdns/force-foreign-domains.txt 644
 place packaging/config/cloudflare.txt /etc/mosdns/cloudflare.txt 644
 place packaging/config/cloudflare-probe-domains.txt /etc/mosdns/cloudflare-probe-domains.txt 644
 place packaging/config/cloudfront-domains.yaml /etc/mosdns/cloudfront-domains.yaml 644
