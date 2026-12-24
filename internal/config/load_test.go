@@ -66,6 +66,22 @@ foreign_cache:
   ttl_min: 0
 `
 
+func TestCloudflareForceECHDefaultsToTrueAndCanBeDisabled(t *testing.T) {
+	policy := Defaults()
+	if !policy.CDN.Cloudflare.ForceECHEnabled() {
+		t.Fatal("the shipped Cloudflare probe ECH default must be enabled")
+	}
+	disabled := false
+	policy.CDN.Cloudflare.ForceECH = &disabled
+	if policy.CDN.Cloudflare.ForceECHEnabled() {
+		t.Fatal("an explicit force_ech: false must disable mandatory ECH")
+	}
+	policy.CDN.Cloudflare.ForceECH = nil
+	if !policy.CDN.Cloudflare.ForceECHEnabled() {
+		t.Fatal("an omitted force_ech field must retain the strict compatibility default")
+	}
+}
+
 func TestDefaultsMatchApprovedSpec(t *testing.T) {
 	// The entry switches are *bool, and reflect.DeepEqual compares what a pointer
 	// points at, so these two variables are the approved values written out rather
