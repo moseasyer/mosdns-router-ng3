@@ -389,12 +389,12 @@ type harness struct {
 	// upstreamAddress is the real local address the domestic resolver is bound
 	// to, and interfaceName is the device that owns it. Both are what the state
 	// document names, so a case can say which address it published.
-	upstreamAddress netip.Addr
-	interfaceName   string
+	upstreamAddress  netip.Addr
+	interfaceName    string
 	cnList           string
 	forceForeignFile string
 	stateFile        string
-	answered        counter
+	answered         counter
 }
 
 // newHarness starts both resolvers, publishes the state the fixture calls for,
