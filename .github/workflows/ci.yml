@@ -33,6 +33,7 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "gofmt would rewrite:"
             echo "$unformatted"
+            gofmt -d $unformatted
             exit 1
           fi
       - name: Vet
