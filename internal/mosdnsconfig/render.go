@@ -140,7 +140,7 @@ type Paths struct {
 	// IPv6 suppression, whether ECH is forced at all, what happens when the key
 	// cannot be fetched -- are read from this one file, so there is no second
 	// place to set them.
-	Policy             string
+	Policy string
 	// Selector is the published selection: which address is in service, the window
 	// its proof is good for, and the per-hostname CloudFront mappings. The
 	// optimizer and the health check write it, so it is rewritten while the router
