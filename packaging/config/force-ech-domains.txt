@@ -7,6 +7,14 @@
 # whole point: a name you know is censored should not have to be recognised
 # before it is protected.
 #
+# IMPORTANT: this file does NOT choose domestic or foreign DNS. DNS routing is
+# decided first by the China domain list in policy.yaml: a name sent to the
+# domestic branch never reaches this ECH rewriter. This file only controls ECH
+# rewriting for names that have already entered the foreign branch. If you want
+# a name to use foreign DNS, changing this file will NOT do that; it needs to be
+# absent from the China list. If you want both foreign DNS and forced ECH, make
+# sure it is routed to the foreign branch AND list it here.
+#
 # THREE FORMS ARE ACCEPTED:
 #
 #   example.com     An exact name. It forces ECH for example.com itself and for no
