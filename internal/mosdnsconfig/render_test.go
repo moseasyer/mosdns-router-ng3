@@ -227,6 +227,7 @@ func TestRenderedRoutingNamesEachPluginExactlyOnceInLoadOrder(t *testing.T) {
 		kind string
 	}{
 		{"cn_domains", "domain_set"},
+		{"force_foreign_domains", "domain_set"},
 		{"dhcp_forward", "dhcp_forward"},
 		{"cdn_rewrite", "cdn_rewrite"},
 		{"foreign_cache", "cache"},
@@ -277,8 +278,13 @@ func TestCNDispatchRunsBeforeTheForeignDefault(t *testing.T) {
 	if len(domainSet.Files) != 1 || domainSet.Files[0] != "/var/lib/mosdns/lists/cn-domains.txt" {
 		t.Errorf("the cn_domains set reads %v, want the one committed list [/var/lib/mosdns/lists/cn-domains.txt]", domainSet.Files)
 	}
+	forceForeign := argsOf[renderedDomainSet](t, parsed.entry(t, "force_foreign_domains"))
+	if len(forceForeign.Files) != 1 || forceForeign.Files[0] != "/etc/mosdns/force-foreign-domains.txt" {
+		t.Errorf("the force-foreign set reads %v, want [/etc/mosdns/force-foreign-domains.txt]", forceForeign.Files)
+	}
 
 	want := []renderedRule{
+		{Matches: []string{"qname $force_foreign_domains"}, Exec: "goto foreign_path"},
 		{Matches: []string{"qname $cn_domains"}, Exec: "goto cn_path"},
 		{Exec: "goto foreign_path"},
 	}
