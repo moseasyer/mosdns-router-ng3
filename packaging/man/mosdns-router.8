@@ -340,6 +340,16 @@ reports which of them can be reached, and
 .BR "mosdns\-cdnctl flush\-cache" (1)
 empties the router's answer cache.
 .TP
+.I /etc/mosdns/force\-foreign\-domains.txt
+One MOSDNS domain_set expression per line. The file is checked before the China
+list, so a matching name always uses the foreign resolver even if it also matches
+the China list. For example,
+.B domain:example.com
+matches the domain and its subdomains, while
+.B full:example.com
+matches only the exact name. A comments-only file disables the override. This
+file changes DNS routing only; it does not force ECH.
+.TP
 .I /etc/mosdns/force\-ech\-domains.txt
 Domains and subdomain patterns to force ECH for. One per line; a line whose first
 non\-space character is # is a comment and a blank line is nothing; a # anywhere
