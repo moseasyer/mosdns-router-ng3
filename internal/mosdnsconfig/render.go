@@ -149,7 +149,7 @@ type Paths struct {
 	// ForceForeign is the operator's domain list that overrides the China list.
 	// Production always supplies the packaged /etc/mosdns/force-foreign-domains.txt.
 	// A test renderer may omit it to exercise the original two-route policy.
-	ForceForeign       string
+	ForceForeign string
 	// ForceECH is the operator's list of the domains to force ECH for. It is
 	// written by hand and replaced by packaging, so it belongs in the
 	// read-only configuration directory: nothing rewrites it while the router
