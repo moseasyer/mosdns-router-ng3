@@ -1,5 +1,5 @@
 .\" Manual page for mosdns-cdnctl, the control tool this package installs.
-.TH MOSDNS\-CDNCTL 1 "2026-12-11" "mosdns-router 0.5.3" "User Commands"
+.TH MOSDNS\-CDNCTL 1 "2026-12-20" "mosdns-router 0.5.4" "User Commands"
 .SH NAME
 mosdns\-cdnctl \- render, measure, prove and publish this router's configuration
 .SH SYNOPSIS
@@ -57,6 +57,96 @@ is this project's control tool. It is what turns a policy into the two documents
 the gateway runs, what measures and publishes the CDN address in service, and what
 proves that address is still good. Three of its five jobs are started by timers
 rather than by a person, and one of them is root\-only by design.
+.SH QUICK REFERENCE
+.SS Check the current Cloudflare selection
+.TP
+.B sudo mosdns-cdnctl status --selector /var/lib/mosdns/runtime/cdn-selector.json
+Show selector mode, winner IP, fallback IP and the time until which the winner
+remains proved. If winner_proof_until has passed, DNS rewriting is not using
+that winner.
+.TP
+.B sudo mosdns-cdnctl test
+Measure candidates and print the report without publishing a new address.
+This still consumes the daily bandwidth budget.
+.TP
+.B sudo mosdns-cdnctl test --apply
+Run the full measurement, final identity proof and conditional publication.
+.TP
+.B systemctl status mosdns-cdn-optimizer.timer mosdns-cdn-health.timer
+Check whether automatic measurement and health checks are scheduled.
+.TP
+.B journalctl -u mosdns-cdn-optimizer.service -u mosdns-cdn-health.service -n 100 --no-pager
+Inspect recent measurement and health-check logs.
+.SS Stop Cloudflare optimization
+.B "sudo systemctl disable --now mosdns-cdn-optimizer.timer mosdns-cdn-health.timer"
+stops future automatic measurements and health checks but leaves the DNS
+router running. The published proof expires after about five minutes; DNS
+then uses the provider's original address instead of the optimized address.
+.SS Stop the whole package
+First restore the machine's recorded network DNS settings:
+.B "sudo mosdns-cdnctl emergency-rollback"
+Then stop and disable the router, resolver and all scheduled jobs:
+.PP
+.RS
+.nf
+sudo systemctl stop mosdns-cdn-optimizer.service mosdns-cdn-health.service mosdns-list-check.service mosdns-watchdog.service
+sudo systemctl disable --now mosdns-router.service dnscrypt-proxy.service mosdns-cdn-optimizer.timer mosdns-cdn-health.timer mosdns-list-check.timer mosdns-watchdog.timer
+.fi
+.RE
+.PP
+This also disables automatic startup and stops local DNS listeners. It does
+not uninstall the package or delete its configuration and state. To uninstall,
+use
+.BR "apt remove mosdns-router" .
+.SS Configuration and state paths
+.TP
+.I /etc/mosdns/policy.yaml
+Authoritative policy for routing, upstreams, schedules and CDN optimization.
+.TP
+.I /etc/mosdns/cloudflare-probe-domains.txt
+Additional exact Cloudflare identity-probe hostnames. The optimizer also
+requires speed.cloudflare.com and requires at least one configured hostname
+to pass; individual failures are tolerated if another configured hostname
+passes.
+.TP
+.I /etc/mosdns/force-ech-domains.txt
+Forced-ECH domain rules; this is not the Cloudflare optimizer's probe list.
+.TP
+.I /etc/mosdns/mosdns.yaml
+Generated router configuration.
+.TP
+.I /etc/mosdns/dnscrypt-proxy.toml
+DNSCrypt resolver configuration.
+.TP
+.I /etc/mosdns/cloudflare.txt
+Additional Cloudflare addresses and prefixes to measure.
+.TP
+.I /etc/mosdns/cloudfront-domains.yaml
+Per-hostname CloudFront profiles.
+.TP
+.I /etc/mosdns/watchdog.yaml
+Resolver watchdog settings.
+.TP
+.I /var/lib/mosdns/runtime/cdn-selector.json
+Published Cloudflare selection and proof window.
+.TP
+.I /var/lib/mosdns/runtime/health.json
+Latest health-check state.
+.TP
+.I /var/lib/mosdns/runtime/bandwidth-budget.json
+Daily measurement bandwidth accounting.
+.TP
+.I /var/lib/mosdns/runtime/ech-state.json
+Published ECH state.
+.TP
+.I /var/lib/mosdns/lists/
+Published domain and Cloudflare prefix lists.
+.TP
+.I /run/mosdns/
+Volatile runtime state, including DHCP upstreams and watchdog state.
+.TP
+.I /usr/share/mosdns-router/
+Package-supplied reference data and pinned Cloudflare range snapshots.
 .SS render
 Loads a policy, renders all three generated files through the same renderers this
 repository reviewed, and publishes them: the two documents as a pair \(em the
