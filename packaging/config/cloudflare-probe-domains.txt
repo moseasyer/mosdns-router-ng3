@@ -20,7 +20,10 @@
 # www.example.net
 #
 # Choose names that are expected to be served by the Cloudflare edge you use.
-# The probe uses HTTPS with ECH, certificate verification, matching SNI and Host,
+# Whether the probe requires ECH is controlled by cdn.cloudflare.force_ech in
+# /etc/mosdns/policy.yaml. When enabled, ECH is mandatory; when disabled, the
+# same certificate verification, matching SNI and Host checks remain in force.
+# The probe uses HTTPS, certificate verification, matching SNI and Host,
 # and /cdn-cgi/trace; a response body containing "error" is refused.
 #
 # This file is a dpkg conffile. Add your own exact hostnames below.
