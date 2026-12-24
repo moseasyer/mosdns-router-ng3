@@ -1,0 +1,22 @@
+# mosdns-router force-foreign domain list.
+#
+# A matching name is sent to the encrypted foreign resolver even if it also
+# appears in the automatically maintained China domain list. This file is
+# checked BEFORE that China list. Names that match neither list still use the
+# normal default foreign route.
+#
+# Use the MOSDNS domain_set expression syntax, one expression per line:
+#   domain:example.com  matches example.com and its subdomains
+#   full:example.com    matches only example.com
+#   keyword:example     matches names containing the keyword
+#   regexp:...          matches the supplied regular expression
+#
+# Blank lines and lines beginning with # are ignored by domain_set. Keep this
+# file to trusted, intentional rules: a broad expression can send many names
+# outside the local network. This file controls DNS routing only; it does NOT
+# force ECH. To force ECH as well, add the name separately to
+# /etc/mosdns/force-ech-domains.txt.
+#
+# The shipped file intentionally contains no active expressions. This disables
+# the override while preserving the normal China-list and default-foreign routes.
+# It is a dpkg conffile, so upgrades preserve operator edits.
