@@ -619,7 +619,9 @@ func mainDispatchRules(paths resolvedPaths) []rule {
 }
 
 func nonEmptyPath(path string) []string {
-	if path == "" { return nil }
+	if path == "" {
+		return nil
+	}
 	return []string{path}
 }
 
