@@ -69,6 +69,9 @@ type services struct {
 	documentOps documentFileOps
 	// newProber builds the prober a measurement run measures with.
 	newProber func() optimizer.Prober
+	// newProberWithECH builds the production prober with the policy's ECH mode.
+	// Tests may leave it nil and use newProber as their controlled boundary.
+	newProberWithECH func(forceECH bool) optimizer.Prober
 	// readCandidates reads the official range document and the user's own list, and
 	// is the only thing that puts an address a run will measure into existence. It
 	// takes the caller's context because it is the one part of a measurement that
@@ -138,10 +141,9 @@ func productionServices() services {
 		documentOps:   defaultDocumentOps(),
 		reloadSystemd: reloadSystemd,
 		newProber: func() optimizer.Prober {
-			return networkProber{inner: prober.New(prober.Options{
-				ECHConfig: prober.NewDNSHTTPSResolver("127.0.0.1:53"),
-			})}
+			return productionNetworkProber(true)
 		},
+		newProberWithECH: productionNetworkProber,
 		readCandidates: readOfficialAndUserCandidates,
 		now:            time.Now,
 		effectiveUID:   os.Geteuid,
@@ -152,6 +154,15 @@ func productionServices() services {
 		},
 		flushBaseURL: "http://" + mosdnsconfig.APIListenAddress(),
 	}
+}
+
+// productionNetworkProber applies the operator's Cloudflare ECH switch while
+// keeping the same resolver and all certificate-verification behavior.
+func productionNetworkProber(forceECH bool) optimizer.Prober {
+	return networkProber{inner: prober.New(prober.Options{
+		ECHConfig: prober.NewDNSHTTPSResolver("127.0.0.1:53"),
+		ForceECH:  &forceECH,
+	})}
 }
 
 // runInstallerScript is the one place in this program that starts another

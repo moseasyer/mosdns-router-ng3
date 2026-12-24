@@ -486,6 +486,30 @@ how old the snapshot is.
 Where the two pinned files above are, defaulting to the paths this package
 installs them at. The installer runs this command with no paths at all, so the
 defaults are the only thing that makes an offline install possible.
+.SS Cloudflare probe ECH
+The Cloudflare optimizer's ECH requirement is controlled by
+.B cdn.cloudflare.force_ech
+in
+.IR /etc/mosdns/policy.yaml .
+The shipped default is
+.B true
+and policies that omit the field retain that default. When true, every Cloudflare
+identity and download probe must obtain a usable HTTPS-record ECHConfigList and
+complete an ECH TLS handshake; a missing resolver, missing ECH parameter or failed
+handshake refuses that probe. When false, probes use ordinary TLS without querying
+for ECH, but certificate-chain verification, hostname verification, SNI, Host,
+response-profile checks and the final identity proof remain mandatory. This switch
+does not change ECH rewriting for DNS responses, which is controlled separately by
+the top-level
+.B ech
+policy and
+.IR force-ech-domains.txt .
+.PP
+Changing the switch changes the measurement policy digest. A report measured under
+one setting cannot be applied after the setting changes; run
+.B mosdns-cdnctl test
+again to produce a report under the current policy.
+.PP
 .SS test
 Measures which Cloudflare address serves this machine best, and reports it. One
 invocation of

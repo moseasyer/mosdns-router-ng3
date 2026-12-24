@@ -299,7 +299,7 @@ func (p *NetworkProber) dialTLSFor(subject candidate.Candidate, profile candidat
 		handshake, cancel := context.WithTimeout(ctx, p.options.TLSHandshakeTimeout)
 		defer cancel()
 		var echConfigList []byte
-		if subject.Provider == candidate.ProviderCloudflare {
+		if subject.Provider == candidate.ProviderCloudflare && p.options.forceECH() {
 			if p.options.ECHConfig == nil {
 				return nil, fmt.Errorf("%s: Cloudflare probe requires ECH, but no HTTPS-record resolver is configured", profile.Hostname)
 			}
@@ -339,7 +339,7 @@ func (p *NetworkProber) dialTLSFor(subject candidate.Candidate, profile candidat
 				echConfigList = retry.Raw
 				continue
 			}
-			return nil, fmt.Errorf("%s at %s (ECH required=%t): %w", profile.Hostname, subject.IP, len(echConfigList) > 0, handshakeErr)
+			return nil, fmt.Errorf("%s at %s (ECH required=%t): %w", profile.Hostname, subject.IP, p.options.forceECH() && subject.Provider == candidate.ProviderCloudflare, handshakeErr)
 		}
 		return nil, fmt.Errorf("%s at %s: ECH retry was exhausted", profile.Hostname, subject.IP)
 	}

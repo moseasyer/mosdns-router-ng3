@@ -129,7 +129,7 @@ func Defaults() Policy {
 		CDN: CDNPolicy{
 			IPVersion:                requiredIPVersion,
 			SuppressAAAA:             true,
-			Cloudflare:               CloudflarePolicy{MaxCandidates: 512},
+			Cloudflare:               CloudflarePolicy{MaxCandidates: 512, ForceECH: enabledByDefault()},
 			LatencyCandidateCount:    10,
 			Combined:                 CombinedPolicy{LatencyTop: 3, BandwidthTop: 3},
 			SwitchImprovementPercent: 10,

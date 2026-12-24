@@ -615,7 +615,13 @@ func loadCDNConfig(options cdnOptions, services services) (cdnWorld, error) {
 		Global: profiles, GlobalRequired: required, GlobalAny: additional,
 		ByHostname: profilesByHostname(world.cloudFrontRules),
 	}
-	world.prober = services.newProber()
+	if services.newProberWithECH != nil {
+		world.prober = services.newProberWithECH(world.policy.CDN.Cloudflare.ForceECHEnabled())
+	} else if services.newProber != nil {
+		world.prober = services.newProber()
+	} else {
+		return world, errors.New("CDN prober is not configured")
+	}
 	return world, nil
 }
 

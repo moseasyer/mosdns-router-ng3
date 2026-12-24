@@ -66,6 +66,22 @@ foreign_cache:
   ttl_min: 0
 `
 
+func TestCloudflareForceECHDefaultsToTrueAndCanBeDisabled(t *testing.T) {
+	policy := Defaults()
+	if !policy.CDN.Cloudflare.ForceECHEnabled() {
+		t.Fatal("the shipped Cloudflare probe ECH default must be enabled")
+	}
+	disabled := false
+	policy.CDN.Cloudflare.ForceECH = &disabled
+	if policy.CDN.Cloudflare.ForceECHEnabled() {
+		t.Fatal("an explicit force_ech: false must disable mandatory ECH")
+	}
+	policy.CDN.Cloudflare.ForceECH = nil
+	if !policy.CDN.Cloudflare.ForceECHEnabled() {
+		t.Fatal("an omitted force_ech field must retain the strict compatibility default")
+	}
+}
+
 func TestDefaultsMatchApprovedSpec(t *testing.T) {
 	// The entry switches are *bool, and reflect.DeepEqual compares what a pointer
 	// points at, so these two variables are the approved values written out rather
@@ -73,7 +89,7 @@ func TestDefaultsMatchApprovedSpec(t *testing.T) {
 	// below are spelled out: this test IS the assertion that Defaults() still says
 	// what was approved, and `Google: enabledByDefault()` would pass for any
 	// default anyone liked.
-	googleOn, appleOn := true, true
+	googleOn, appleOn, forceECHOn := true, true, true
 	got := Defaults()
 	want := Policy{
 		SchemaVersion: 1,
@@ -104,7 +120,7 @@ func TestDefaultsMatchApprovedSpec(t *testing.T) {
 		CDN: CDNPolicy{
 			IPVersion:                "IPv4",
 			SuppressAAAA:             true,
-			Cloudflare:               CloudflarePolicy{MaxCandidates: 512},
+			Cloudflare:               CloudflarePolicy{MaxCandidates: 512, ForceECH: &forceECHOn},
 			LatencyCandidateCount:    10,
 			Combined:                 CombinedPolicy{LatencyTop: 3, BandwidthTop: 3},
 			SwitchImprovementPercent: 10,
