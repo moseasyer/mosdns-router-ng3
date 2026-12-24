@@ -1,3 +1,13 @@
+mosdns-router (0.5.6) unstable; urgency=medium
+
+  * Add an operator-owned force-foreign domain list, checked before the
+    maintained China list. A match always uses the foreign resolver, including
+    when the name is also present in the China list.
+  * Keep DNS routing independent from ECH rewriting. Ship the new list as a
+    dpkg conffile and document its MOSDNS domain_set syntax and precedence.
+
+ -- mosdns-router maintainers <mosdns-router@localhost>  Thu, 24 Dec 2026 00:00:00 +0000
+
 mosdns-router (0.5.5) unstable; urgency=medium
 
   * Add the operator-owned /etc/mosdns/force-foreign-domains.txt list. It is
