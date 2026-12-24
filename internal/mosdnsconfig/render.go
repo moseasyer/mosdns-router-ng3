@@ -145,7 +145,7 @@ type Paths struct {
 	// its proof is good for, and the per-hostname CloudFront mappings. The
 	// optimizer and the health check write it, so it is rewritten while the router
 	// runs and is not under /etc.
-	Selector           string
+	Selector string
 	// ForceForeign is the operator's domain list that overrides the China list.
 	// Production always supplies the packaged /etc/mosdns/force-foreign-domains.txt.
 	// A test renderer may omit it to exercise the original two-route policy.
