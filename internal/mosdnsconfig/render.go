@@ -140,21 +140,21 @@ type Paths struct {
 	// IPv6 suppression, whether ECH is forced at all, what happens when the key
 	// cannot be fetched -- are read from this one file, so there is no second
 	// place to set them.
-	Policy string
+	Policy             string
 	// Selector is the published selection: which address is in service, the window
 	// its proof is good for, and the per-hostname CloudFront mappings. The
 	// optimizer and the health check write it, so it is rewritten while the router
 	// runs and is not under /etc.
-	Selector string
+	Selector           string
 	// ForceForeign is the operator's domain list that overrides the China list.
 	// Production always supplies the packaged /etc/mosdns/force-foreign-domains.txt.
 	// A test renderer may omit it to exercise the original two-route policy.
-	ForceForeign string
+	ForceForeign       string
 	// ForceECH is the operator's list of the domains to force ECH for. It is
 	// written by hand and replaced by packaging, so it belongs in the
 	// read-only configuration directory: nothing rewrites it while the router
 	// runs, and an operator has to find it.
-	ForceECH string
+	ForceECH           string
 	// ECHState is the document the response rewriter publishes about the key it
 	// fetched: the source, the times, the digest and the public name, and never a
 	// byte of the key itself. The router writes it, so it is not under /etc.
