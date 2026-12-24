@@ -73,7 +73,7 @@ func TestDefaultsMatchApprovedSpec(t *testing.T) {
 	// below are spelled out: this test IS the assertion that Defaults() still says
 	// what was approved, and `Google: enabledByDefault()` would pass for any
 	// default anyone liked.
-	googleOn, appleOn := true, true
+	googleOn, appleOn, forceECHOn := true, true, true
 	got := Defaults()
 	want := Policy{
 		SchemaVersion: 1,
@@ -104,7 +104,7 @@ func TestDefaultsMatchApprovedSpec(t *testing.T) {
 		CDN: CDNPolicy{
 			IPVersion:                "IPv4",
 			SuppressAAAA:             true,
-			Cloudflare:               CloudflarePolicy{MaxCandidates: 512},
+			Cloudflare:               CloudflarePolicy{MaxCandidates: 512, ForceECH: &forceECHOn},
 			LatencyCandidateCount:    10,
 			Combined:                 CombinedPolicy{LatencyTop: 3, BandwidthTop: 3},
 			SwitchImprovementPercent: 10,
