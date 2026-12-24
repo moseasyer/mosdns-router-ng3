@@ -62,7 +62,7 @@ const header = `# mosdns-router default policy.
 #
 # lists.china.google and lists.china.apple only control whether the extra
 # google.china.conf and apple.china.conf source files are INCLUDED in the China
-# list. They do not create a force-foreign rule. In particular, google: false
+# list. They do not create a force-foreign rule. In particular, Google set to false
 # removes Google's supplemental list, but a Google name that is ALSO present in
 # the always-included base China list still goes to domestic DNS. This setting
 # therefore means "do not add the Google supplement", NOT "send every Google
