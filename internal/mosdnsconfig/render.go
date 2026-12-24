@@ -44,6 +44,7 @@ import (
 // spelled once here and nowhere else.
 const (
 	tagCNDomains      = "cn_domains"
+	tagForceForeign   = "force_foreign_domains"
 	tagDHCPForward    = "dhcp_forward"
 	tagCDNRewrite     = "cdn_rewrite"
 	tagForeignCache   = "foreign_cache"
@@ -145,6 +146,10 @@ type Paths struct {
 	// optimizer and the health check write it, so it is rewritten while the router
 	// runs and is not under /etc.
 	Selector string
+	// ForceForeign is the operator's domain list that overrides the China list.
+	// Production always supplies the packaged /etc/mosdns/force-foreign-domains.txt.
+	// A test renderer may omit it to exercise the original two-route policy.
+	ForceForeign string
 	// ForceECH is the operator's list of the domains to force ECH for. It is
 	// written by hand and replaced by packaging, so it belongs in the
 	// read-only configuration directory: nothing rewrites it while the router
@@ -201,6 +206,7 @@ func ProductionPaths() Paths {
 		Policy:             "/etc/mosdns/policy.yaml",
 		Selector:           "/var/lib/mosdns/runtime/cdn-selector.json",
 		ForceECH:           "/etc/mosdns/force-ech-domains.txt",
+		ForceForeign:       "/etc/mosdns/force-foreign-domains.txt",
 		ECHState:           "/var/lib/mosdns/runtime/ech-state.json",
 		CNDomains:          "/var/lib/mosdns/lists/cn-domains.txt",
 		CloudflarePrefixes: "/var/lib/mosdns/lists/cloudflare-prefixes.txt",
@@ -474,6 +480,14 @@ func foreignBranchPlugins(policy config.Policy, paths resolvedPaths) []pluginArg
 			Type: "domain_set",
 			Args: domainSetArgs{Files: []string{paths.CNDomains}},
 		},
+		// Kept separate from the China matcher so mainDispatchRules can give it
+		// strict priority. A comments-only file is an empty matcher and turns
+		// this override off without changing either default route.
+		{
+			Tag:  tagForceForeign,
+			Type: "domain_set",
+			Args: domainSetArgs{Files: nonEmptyPath(paths.ForceForeign)},
+		},
 		{
 			Tag:  tagDHCPForward,
 			Type: dhcpforward.PluginType,
@@ -590,6 +604,25 @@ func foreignPathRules(policy config.Policy) []rule {
 	return append(rules, rule{Exec: "accept"})
 }
 
+// mainDispatchRules gives the operator's override priority over the China list.
+// A name in both files therefore goes to the foreign branch.
+func mainDispatchRules(paths resolvedPaths) []rule {
+	rules := make([]rule, 0, 3)
+	if paths.ForceForeign != "" {
+		rules = append(rules, rule{Matches: []string{"qname $" + tagForceForeign}, Exec: "goto " + tagForeignPath})
+	}
+	rules = append(rules,
+		rule{Matches: []string{"qname $" + tagCNDomains}, Exec: "goto " + tagCNPath},
+		rule{Exec: "goto " + tagForeignPath},
+	)
+	return rules
+}
+
+func nonEmptyPath(path string) []string {
+	if path == "" { return nil }
+	return []string{path}
+}
+
 // afterForeignBranch is everything that is NOT part of the foreign branch's chain:
 // the China sequence, the foreign sequence that execs the branch above, the dispatch
 // that chooses between them, and the two servers.
@@ -637,10 +670,7 @@ func afterForeignBranch(policy config.Policy, paths resolvedPaths) []pluginArgs 
 			// foreign_path is only the cache-hit guard.
 			Tag:  tagMain,
 			Type: "sequence",
-			Args: []rule{
-				{Matches: []string{"qname $" + tagCNDomains}, Exec: "goto " + tagCNPath},
-				{Exec: "goto " + tagForeignPath},
-			},
+			Args: mainDispatchRules(paths),
 		},
 		{
 			Tag:  tagUDPServer,
@@ -744,6 +774,7 @@ type resolvedPaths struct {
 	ForceECH           string
 	ECHState           string
 	CNDomains          string
+	ForceForeign       string
 	CloudflarePrefixes string
 	DHCPState          string
 	ForeignListener    string
@@ -794,6 +825,15 @@ func resolve(policy config.Policy, paths Paths) (resolvedPaths, error) {
 	resolved.ForceECH = cleanPath(paths.ForceECH)
 	resolved.ECHState = cleanPath(paths.ECHState)
 	resolved.CNDomains = cleanPath(paths.CNDomains)
+	if strings.TrimSpace(paths.ForceForeign) != "" {
+		resolved.ForceForeign = cleanPath(paths.ForceForeign)
+		if !strings.HasPrefix(resolved.ForceForeign, "/") {
+			return resolvedPaths{}, fmt.Errorf("mosdnsconfig: the force-foreign domain list path %q must be absolute", resolved.ForceForeign)
+		}
+		if !under(resolved.ForceForeign, readOnlyConfigurationRoot) {
+			return resolvedPaths{}, fmt.Errorf("mosdnsconfig: the force-foreign domain list %q must live under /etc because it is operator-owned configuration", resolved.ForceForeign)
+		}
+	}
 	resolved.CloudflarePrefixes = cleanPath(paths.CloudflarePrefixes)
 	resolved.DHCPState = cleanPath(paths.DHCPState)
 	resolved.Listen = strings.TrimSpace(paths.Listen)
