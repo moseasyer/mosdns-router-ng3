@@ -66,7 +66,7 @@ const header = `# mosdns-router default policy.
 # removes Google's supplemental list, but a Google name that is ALSO present in
 # the always-included base China list still goes to domestic DNS. This setting
 # therefore means "do not add the Google supplement", NOT "send every Google
-# domain abroad". This policy currently has no per-domain force-foreign override.
+# domain abroad". Use force-foreign-domains.txt for a per-domain override.
 #
 # The domestic-only listener at 127.0.0.1:15352 is separate: it sends every
 # name to domestic DNS regardless of either routing list. The force-foreign list
