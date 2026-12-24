@@ -131,7 +131,17 @@ type CDNPolicy struct {
 }
 
 type CloudflarePolicy struct {
-	MaxCandidates int `yaml:"max_candidates"`
+	MaxCandidates int  `yaml:"max_candidates"`
+	// ForceECH controls whether Cloudflare candidate identity and download
+	// probes must negotiate Encrypted ClientHello. Absent means true so
+	// policies written before this switch retain their strict behavior.
+	ForceECH *bool `yaml:"force_ech,omitempty"`
+}
+
+// ForceECHEnabled reports whether Cloudflare probes must use ECH. An absent
+// switch keeps the historical strict behavior.
+func (p CloudflarePolicy) ForceECHEnabled() bool {
+	return p.ForceECH == nil || *p.ForceECH
 }
 
 type CombinedPolicy struct {
