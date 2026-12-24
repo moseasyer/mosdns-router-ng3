@@ -31,6 +31,11 @@ plugins:
     args:
       files:
         - /var/lib/mosdns/lists/cn-domains.txt
+  - tag: force_foreign_domains
+    type: domain_set
+    args:
+      files:
+        - /etc/mosdns/force-foreign-domains.txt
   - tag: dhcp_forward
     type: dhcp_forward
     args:
