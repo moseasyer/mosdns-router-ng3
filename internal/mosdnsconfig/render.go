@@ -154,7 +154,7 @@ type Paths struct {
 	// written by hand and replaced by packaging, so it belongs in the
 	// read-only configuration directory: nothing rewrites it while the router
 	// runs, and an operator has to find it.
-	ForceECH           string
+	ForceECH string
 	// ECHState is the document the response rewriter publishes about the key it
 	// fetched: the source, the times, the digest and the public name, and never a
 	// byte of the key itself. The router writes it, so it is not under /etc.
