@@ -832,9 +832,6 @@ func resolve(policy config.Policy, paths Paths) (resolvedPaths, error) {
 		if !strings.HasPrefix(resolved.ForceForeign, "/") {
 			return resolvedPaths{}, fmt.Errorf("mosdnsconfig: the force-foreign domain list path %q must be absolute", resolved.ForceForeign)
 		}
-		if !under(resolved.ForceForeign, readOnlyConfigurationRoot) {
-			return resolvedPaths{}, fmt.Errorf("mosdnsconfig: the force-foreign domain list %q must live under /etc because it is operator-owned configuration", resolved.ForceForeign)
-		}
 	}
 	resolved.CloudflarePrefixes = cleanPath(paths.CloudflarePrefixes)
 	resolved.DHCPState = cleanPath(paths.DHCPState)
@@ -874,13 +871,11 @@ func resolve(policy config.Policy, paths Paths) (resolvedPaths, error) {
 	// first DHCP renewal, and an ECH document under a root-owned directory would
 	// cost a force-ECH name its key for as long as the write kept failing.
 	//
-	// The force-ECH allowlist is the one path of the four that is NOT in this
-	// list, and that is the difference between the two kinds of file: nothing
-	// rewrites it while the router runs, an operator edits it and expects to find
-	// it where the other configuration is, and a file the router cannot replace
-	// under /etc is a file that survives the upgrade nobody meant to keep it. The
-	// renderer therefore refuses it for emptiness and for being relative, and
-	// leaves it where the operator put it.
+	// The two operator-owned domain lists are the paths that are NOT in this
+	// list: nothing rewrites them while the router runs, and an operator edits
+	// them in place. They must be named explicitly and absolutely, but their
+	// directory is the operator's choice; production packaging places them under
+	// /etc/mosdns and tests can use a temporary directory.
 	for _, field := range []struct {
 		name  string
 		value string
