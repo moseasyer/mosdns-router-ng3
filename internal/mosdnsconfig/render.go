@@ -747,11 +747,11 @@ func header(policyPath string) string {
 # internal/mosdnsconfig/render.go), and a level is a diagnostic an operator reads
 # rather than a setting a policy chooses.
 #
-# Two branches and no third. A name the pinned China list matches goes to the
-# DNS servers DHCP published, and every other name goes to the loopback DNSCrypt
-# resolver over TCP. There is no fallback between them: a foreign query that
-# cannot be answered fails, and is never re-asked inside the network the user is
-# leaving.
+# Routing priority is explicit: force-foreign-domains.txt is checked first, then
+# the pinned China list, then the default foreign route. A name in both lists goes
+# abroad. A comments-only force-foreign file disables the override. There is no
+# fallback between domestic and foreign routes: a failed query is not re-asked on
+# the other branch.
 #
 # The foreign branch rewrites what comes back from that resolver, and only what
 # comes back from it: cdn_rewrite runs first, so a rewritten answer is never
