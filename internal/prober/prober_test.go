@@ -2231,3 +2231,42 @@ func (a *testAuthority) trust() *x509.CertPool {
 	}
 	return a.pool
 }
+
+
+// TestCloudflareProbeCanDisableRequiredECH verifies the opt-out is narrow:
+// Cloudflare still gets a normal certificate-verified TLS identity proof, but
+// no HTTPS-record lookup is attempted when ForceECH is explicitly false.
+func TestCloudflareProbeCanDisableRequiredECH(t *testing.T) {
+	authority := newTestAuthority(t)
+	server, _ := mustIdentityServer(t, authority, profileHostname, identityHandler)
+	local := server.Listener.Addr().String()
+	forceECH := false
+	measure := newProber(Options{
+		ForceECH: &forceECH,
+		Dialer: func(ctx context.Context, network, target string) (net.Conn, error) {
+			var standard net.Dialer
+			return standard.DialContext(ctx, network, local)
+		},
+	}, probeOptions{RootCAs: authority.trust()})
+	profile := identityProfile(t, server, profileHostname, []int{http.StatusOK})
+
+	if _, err := measure.HTTPS(t.Context(), identityCandidate(profileHostname), profile); err != nil {
+		t.Fatalf("Cloudflare identity probe without ECH should still verify and pass TLS: %v", err)
+	}
+}
+
+// TestCloudflareProbeStillRequiresECHByDefault pins the compatibility and
+// safety default: an unset switch remains fail-closed.
+func TestCloudflareProbeStillRequiresECHByDefault(t *testing.T) {
+	authority := newTestAuthority(t)
+	server, requests := mustIdentityServer(t, authority, profileHostname, identityHandler)
+	measure, _ := mustProberFor(t, authority, server)
+	profile := identityProfile(t, server, profileHostname, []int{http.StatusOK})
+
+	if _, err := measure.HTTPS(t.Context(), identityCandidate(profileHostname), profile); err == nil {
+		t.Fatal("Cloudflare probe without an ECH resolver was accepted by default")
+	}
+	if got := requests.count(); got != 0 {
+		t.Errorf("server received %d requests before missing ECH was refused, want none", got)
+	}
+}
