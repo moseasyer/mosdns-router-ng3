@@ -68,7 +68,7 @@ const header = `# mosdns-router default policy.
 # therefore means "do not add the Google supplement", NOT "send every Google
 # domain abroad". Use force-foreign-domains.txt for a per-domain override.
 #
-# The domestic-only listener at 127.0.0.1:15352 is separate: it sends every
+# The domestic-only listener is separate: it sends every
 # name to domestic DNS regardless of either routing list. The force-foreign list
 # only changes routing; it does not force ECH. Add a name to force-ech-domains.txt
 # separately if ECH rewriting is also wanted.
