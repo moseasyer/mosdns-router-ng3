@@ -19,7 +19,8 @@ import (
 )
 
 // ECHConfigResolver obtains the ECHConfigList for one hostname. It is required
-// for global Cloudflare probes and is never consulted for CloudFront profiles.
+// for Cloudflare probes only when ForceECH is enabled, and is never consulted
+// for CloudFront profiles.
 type ECHConfigResolver func(context.Context, string) ([]byte, error)
 
 // ByteBudget is the daily allowance a transfer reserves from before it reads
