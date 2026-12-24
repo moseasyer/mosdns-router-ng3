@@ -1043,6 +1043,11 @@ status 4, and it is a different answer from a failure: the two timer units excus
 .I /etc/mosdns/policy.yaml
 The policy. Edit this.
 .TP
+.I /etc/mosdns/force\-foreign\-domains.txt
+MOSDNS domain_set expressions that force matching names to the foreign resolver
+before the China-list check. A comments-only file disables the override. This
+controls DNS routing only; it does not force ECH.
+.TP
 .I /etc/mosdns/force\-ech\-domains.txt
 Exact names and subdomain patterns to force ECH for. A pattern forces ECH in the
 rewriter but is not an identity profile; see
