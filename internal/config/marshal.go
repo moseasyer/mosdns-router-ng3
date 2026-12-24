@@ -52,10 +52,13 @@ const header = `# mosdns-router default policy.
 # byte, so a hand edit here is an edit the project stops being able to explain.
 # Change Defaults(), or render a policy of your own somewhere else.
 #
-# DOMAIN ROUTING: the China list is checked before the default foreign route.
-# A name in that list goes to the DNS servers supplied by the current network;
-# every name not in it goes to the encrypted foreign resolver. There is no
-# automatic fallback between these routes.
+# DOMAIN ROUTING PRIORITY:
+#   1. force-foreign-domains.txt: matching names always use the foreign resolver.
+#   2. China domain list: matching names use the DNS servers supplied by DHCP.
+#   3. Everything else: uses the encrypted foreign resolver by default.
+# There is no automatic fallback between domestic and foreign routes. If a name
+# appears in both lists, force-foreign wins. The force-foreign file is an
+# operator-owned conffile; a comments-only file disables this override.
 #
 # lists.china.google and lists.china.apple only control whether the extra
 # google.china.conf and apple.china.conf source files are INCLUDED in the China
