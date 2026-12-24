@@ -30,6 +30,7 @@ cdn:
   suppress_aaaa: true
   cloudflare:
     max_candidates: 512
+    force_ech: true
   latency_candidate_count: 10
   combined:
     latency_top: 3
