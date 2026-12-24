@@ -1,3 +1,17 @@
+mosdns-router (0.5.5) unstable; urgency=medium
+
+  * Add the operator-owned /etc/mosdns/force-foreign-domains.txt list. It is
+    checked before the maintained China list, so a matching name is always
+    sent to the foreign resolver even when it is also in the China list.
+    The shipped file has no active entries, preserving the previous default
+    routing until an operator adds a rule.
+  * Keep DNS routing and ECH rewriting independent: the new list selects the
+    foreign DNS branch only; force-ech-domains.txt remains the separate ECH
+    override. Ship the new file as a dpkg conffile and document its MOSDNS
+    domain_set expression syntax in the file itself.
+
+ -- mosdns-router maintainers <mosdns-router@localhost>  Thu, 24 Dec 2026 00:00:00 +0000
+
 mosdns-router (0.5.4) unstable; urgency=medium
 
   * Ship and preserve cloudflare-probe-domains.txt as an explicit dpkg

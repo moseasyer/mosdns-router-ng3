@@ -33,11 +33,13 @@ for the policy in
 A hand edit to it is an edit the next render overwrites, and the file says in its
 own header that it is generated and by what.
 .SS The two branches
-There are two and there is no third. A name the pinned China list matches goes to
-the DNS servers NetworkManager has in use for that device, and every other name
-goes to the loopback DNSCrypt resolver over TCP. There is no fallback between them:
-a foreign query that cannot be answered fails, and is never re\-asked inside the
-network the user is leaving.
+The main listener checks routing rules in this order: a name matching
+.IR /etc/mosdns/force-foreign-domains.txt
+is sent to the loopback foreign resolver first, even if it also matches the pinned
+China list; otherwise a China-list match goes to the DNS servers NetworkManager
+has in use for that device; every remaining name goes to the loopback DNSCrypt
+resolver over TCP. There is no fallback between domestic and foreign routes: a
+failed query is not re\-asked on the other branch.
 .PP
 A client that dials
 .B 127.0.0.1:15352
@@ -337,6 +339,16 @@ is
 reports which of them can be reached, and
 .BR "mosdns\-cdnctl flush\-cache" (1)
 empties the router's answer cache.
+.TP
+.I /etc/mosdns/force\-foreign\-domains.txt
+One MOSDNS domain_set expression per line. The file is checked before the China
+list, so a matching name always uses the foreign resolver even if it also matches
+the China list. For example,
+.B domain:example.com
+matches the domain and its subdomains, while
+.B full:example.com
+matches only the exact name. A comments-only file disables the override. This
+file changes DNS routing only; it does not force ECH.
 .TP
 .I /etc/mosdns/force\-ech\-domains.txt
 Domains and subdomain patterns to force ECH for. One per line; a line whose first

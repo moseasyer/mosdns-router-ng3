@@ -362,12 +362,11 @@ for unit in "$REPO"/packaging/systemd/*; do
 done
 
 # The documents an operator edits. policy.yaml is the committed output of
-# config.Marshal(config.Defaults()); the other four say in their own comments what
-# they are for. The forced-ECH list ships with comments and no entries, because a
-# zero-byte list is REFUSED by the response rewriter and a file of comments is how
-# this project ships "forcing off".
+# config.Marshal(config.Defaults()); the operator-owned domain lists ship with
+# comments and no active entries, so their features are off until configured.
 place configs/policy.yaml /etc/mosdns/policy.yaml 644
 place packaging/config/force-ech-domains.txt /etc/mosdns/force-ech-domains.txt 644
+place packaging/config/force-foreign-domains.txt /etc/mosdns/force-foreign-domains.txt 644
 place packaging/config/cloudflare.txt /etc/mosdns/cloudflare.txt 644
 place packaging/config/cloudflare-probe-domains.txt /etc/mosdns/cloudflare-probe-domains.txt 644
 place packaging/config/cloudfront-domains.yaml /etc/mosdns/cloudfront-domains.yaml 644

@@ -6,16 +6,26 @@ A loopback-only DNS router for a Linux machine, with a domestic/foreign split, a
 DNSCrypt foreign resolver, and a CDN address selector. Nothing this package binds
 is reachable from another host.
 
-## The two branches
+## Routing priority
 
-There are two and there is no third:
+The router has two DNS branches, with this priority on its main listener:
 
-- A name on the pinned China domain list is resolved by the DNS servers the
-  machine's DHCP lease published.
-- Every other name is resolved by the loopback DNSCrypt resolver over TCP.
+1. A name in `/etc/mosdns/force-foreign-domains.txt` goes to the foreign resolver,
+   even if it also appears in the China domain list.
+2. Otherwise, a name on the pinned China domain list goes to the DNS servers the
+   machine's DHCP lease published.
+3. Every other name goes to the foreign resolver by default.
 
-There is no fallback between them: a foreign query that cannot be answered fails,
-and is never re-asked inside the network the user is leaving.
+The shipped force-foreign file contains comments only, so the override is off
+until an operator adds rules. It uses MOSDNS `domain_set` expressions, one per
+line: `domain:example.com` matches the domain and its subdomains, while
+`full:example.com` matches only that exact name. This file controls DNS routing,
+not ECH; add a name separately to `force-ech-domains.txt` if ECH rewriting is
+also required.
+
+There is no fallback between domestic and foreign routes: a foreign query that
+cannot be answered fails, and is never re-asked inside the network the user is
+leaving.
 
 ## Fixed loopback addresses
 
@@ -59,8 +69,8 @@ the [GitHub CLI](https://cli.github.com/) (2.81 or newer):
 
 ```sh
 repo=moseasyer/mosdns-router-ng3
-tag=v0.5.3
-deb=mosdns-router_0.5.3_amd64.deb
+tag=v0.5.5
+deb=mosdns-router_0.5.5_amd64.deb
 
 gh release verify "$tag" --repo "$repo"
 gh release verify-asset "$tag" "$deb" --repo "$repo"
@@ -80,10 +90,12 @@ source commit explicitly. `sha256sum -c` catches a damaged download. If any chec
 fails, do not install the file.
 
 See `man 8 mosdns-router`, `man 1 mosdns-cdnctl`, and the comments in
-`/etc/mosdns/policy.yaml`, `/etc/mosdns/force-ech-domains.txt` and
+`/etc/mosdns/policy.yaml`, `/etc/mosdns/force-foreign-domains.txt`,
+`/etc/mosdns/force-ech-domains.txt` and
 `/etc/mosdns/cloudflare-probe-domains.txt` for operator-facing details. The
-force-ECH list controls ECH rewriting; the separate Cloudflare probe list controls
-which additional hostnames the CDN optimizer verifies.
+force-foreign list controls DNS routing; the force-ECH list controls ECH rewriting;
+the Cloudflare probe list controls which additional hostnames the CDN optimizer
+verifies.
 
 ## Building and testing
 

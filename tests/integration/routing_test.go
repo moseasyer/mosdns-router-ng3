@@ -389,11 +389,12 @@ type harness struct {
 	// upstreamAddress is the real local address the domestic resolver is bound
 	// to, and interfaceName is the device that owns it. Both are what the state
 	// document names, so a case can say which address it published.
-	upstreamAddress netip.Addr
-	interfaceName   string
-	cnList          string
-	stateFile       string
-	answered        counter
+	upstreamAddress  netip.Addr
+	interfaceName    string
+	cnList           string
+	forceForeignFile string
+	stateFile        string
+	answered         counter
 }
 
 // newHarness starts both resolvers, publishes the state the fixture calls for,
@@ -407,6 +408,14 @@ func newHarness(t *testing.T, fixture stateFixture) *harness {
 // Splitting it out keeps every existing call site unchanged, so the cases that are
 // not about the list cannot accidentally stop using the committed bytes.
 func newHarnessWithList(t *testing.T, fixture stateFixture, list chinaListFixture) *harness {
+	t.Helper()
+	return newHarnessWithListAndForceForeign(t, fixture, list, "# no force-foreign rules\n")
+}
+
+// newHarnessWithListAndForceForeign is the same controlled router with an
+// operator override file. The contents are installed before the child starts,
+// so the case exercises the actual domain_set dispatch rather than a mock.
+func newHarnessWithListAndForceForeign(t *testing.T, fixture stateFixture, list chinaListFixture, forceForeign string) *harness {
 	t.Helper()
 	address, interfaceName := localUnicastAddress(t)
 	t.Logf("the domestic resolver answers on %s (%s), and the published state names that address and interface",
@@ -424,6 +433,10 @@ func newHarnessWithList(t *testing.T, fixture stateFixture, list chinaListFixtur
 
 	directory := t.TempDir()
 	h.cnList = writeChinaList(t, directory, list)
+	h.forceForeignFile = filepath.Join(directory, "force-foreign-domains.txt")
+	if err := os.WriteFile(h.forceForeignFile, []byte(forceForeign), 0o600); err != nil {
+		t.Fatalf("write force-foreign domain list: %v", err)
+	}
 	// The readiness probe's name must not be in the China list, or the poll's
 	// query is a domestic one: it would be answered by the domestic resolver, so
 	// the counter the cases compare -- which expects the domestic resolver's first
@@ -459,8 +472,9 @@ func newHarnessWithList(t *testing.T, fixture stateFixture, list chinaListFixtur
 	}
 	listener := "tcp://" + h.foreign.Address()
 	document, err := mosdnsconfig.Render(mockRoute(listener), withRewriteFiles(mosdnsconfig.Paths{
-		CNDomains: h.cnList,
-		DHCPState: h.stateFile,
+		CNDomains:    h.cnList,
+		ForceForeign: h.forceForeignFile,
+		DHCPState:    h.stateFile,
 		// The foreign branch is entered over TCP, so the resolver is a tcp://
 		// listener. The renderer refuses the system resolver's port, so an
 		// ephemeral one is what it can be pointed at.
@@ -1423,6 +1437,32 @@ func TestRoutingSplitSendsEachNameToOnlyItsOwnBranch(t *testing.T) {
 	// goroutines happened to finish. The domestic count above is exact, and that is
 	// the one this case is about.
 	assertRaced(t, "one "+foreignName, after.foreign, 1)
+}
+
+// TestForceForeignOverridesChinaList follows a name that is present in the
+// China list but explicitly listed for foreign routing. The override must win,
+// and the query must reach only the foreign resolver.
+func TestForceForeignOverridesChinaList(t *testing.T) {
+	h := newHarnessWithListAndForceForeign(t, publishedState, committedChinaList, "full:baidu.com\n")
+	h.waitUntilAnswering(t)
+	if !inCommittedChinaList(t, h.cnList, chinaName) {
+		t.Fatalf("the control name %s is no longer in the China list", chinaName)
+	}
+	before := h.counts()
+	answer := h.ask(t, testdns.ProtocolTCP, chinaName, dns.TypeA)
+	if got, want := answeredAddresses(t, answer), []string{foreignAddress}; !equalStrings(got, want) {
+		t.Errorf("force-foreign answer = %v, want foreign resolver answer %v", got, want)
+	}
+	if got := h.foreign.Count("", chinaName); got == 0 {
+		t.Errorf("the foreign resolver did not receive %s even though it is in the force-foreign list", chinaName)
+	}
+	if got := h.domestic.Count("", chinaName); got != 0 {
+		t.Errorf("the domestic resolver received %s %d times, want 0 because force-foreign must take precedence", chinaName, got)
+	}
+	after := h.counts().since(before)
+	if after.domestic != 0 {
+		t.Errorf("the domestic resolver received %d queries while testing a force-foreign override, want 0", after.domestic)
+	}
 }
 
 // TestAForeignQueryReachesTheResolverOnlyOverTCP covers the transport the
