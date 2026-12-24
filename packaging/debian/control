@@ -1,4 +1,5 @@
 Package: mosdns-router
+# Replaced at build time by scripts/build-deb.sh from PACKAGE_VERSION.
 Version: 0.5.3
 Section: net
 Priority: optional
