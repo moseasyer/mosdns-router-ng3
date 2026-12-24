@@ -391,9 +391,9 @@ type harness struct {
 	// document names, so a case can say which address it published.
 	upstreamAddress netip.Addr
 	interfaceName   string
-	cnList          string
+	cnList           string
 	forceForeignFile string
-	stateFile       string
+	stateFile        string
 	answered        counter
 }
 
