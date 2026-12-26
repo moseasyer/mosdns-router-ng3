@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -2030,6 +2031,147 @@ func TestApplyPublishesACloudFrontWinnerOnlyForItsOwnHostname(t *testing.T) {
 	// mapping and touches nothing else the rewriter reads for a global query.
 	if got := readSelector(t, selectorPath); got.WinnerIP != "104.16.0.1" {
 		t.Errorf("the file on disk names the global winner %q, want the 104.16.0.1 it already had", got.WinnerIP)
+	}
+}
+
+func TestApplyAccumulatesMultipleCloudFrontWinnersIntoExistingMappings(t *testing.T) {
+	fixtures := map[string]*addressFixture{
+		"205.251.192.1": served(10, 1, 0, 5*mib),
+		"205.251.192.2": served(10, 1, 0, 5*mib),
+	}
+	assets := testProfile("assets.example.test", 443)
+	images := testProfile("images.example.test", 443)
+	fake := newFakeProber(fixtures)
+	runner, selectorPath := newTestRunnerWithSelector(t, fake)
+	existing := mustSelector(t, 4, "104.16.0.1", "")
+	existing.CloudFront = map[string]string{"old.example.test": "205.251.192.9"}
+	writeSelector(t, selectorPath, existing)
+
+	rules := []candidate.CloudFrontProfile{
+		{Profile: assets, Candidates: []netip.Addr{netip.MustParseAddr("205.251.192.1")}},
+		{Profile: images, Candidates: []netip.Addr{netip.MustParseAddr("205.251.192.2")}},
+	}
+	report, err := runner.Run(t.Context(), Input{
+		CloudFront: []candidate.Candidate{
+			cloudFrontCandidate("205.251.192.1", "assets.example.test"),
+			cloudFrontCandidate("205.251.192.2", "images.example.test"),
+		},
+		CloudFrontRules: rules,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	profiles := Profiles{ByHostname: map[string]candidate.ProbeProfile{
+		assets.Hostname: assets,
+		images.Hostname: images,
+	}}
+	_, published, err := runner.Apply(t.Context(), report, profiles)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	want := map[string]string{
+		"old.example.test":    "205.251.192.9",
+		"assets.example.test": "205.251.192.1",
+		"images.example.test": "205.251.192.2",
+	}
+	if !maps.Equal(published.CloudFront, want) {
+		t.Errorf("the published mapping is %v, want %v", published.CloudFront, want)
+	}
+	if got := readSelector(t, selectorPath).CloudFront; !maps.Equal(got, want) {
+		t.Errorf("the mapping on disk is %v, want %v", got, want)
+	}
+}
+
+func TestApplyPublishesMultipleCloudFrontWinnersWithNoExistingMapping(t *testing.T) {
+	fixtures := map[string]*addressFixture{
+		"205.251.192.1": served(10, 1, 0, 5*mib),
+		"205.251.192.2": served(10, 1, 0, 5*mib),
+	}
+	assets := testProfile("assets.example.test", 443)
+	images := testProfile("images.example.test", 443)
+	fake := newFakeProber(fixtures)
+	runner, selectorPath := newTestRunnerWithSelector(t, fake)
+	existing := mustSelector(t, 4, "104.16.0.1", "")
+	if existing.CloudFront != nil {
+		t.Fatalf("the fixture selector unexpectedly has CloudFront mappings: %v", existing.CloudFront)
+	}
+	writeSelector(t, selectorPath, existing)
+
+	rules := []candidate.CloudFrontProfile{
+		{Profile: assets, Candidates: []netip.Addr{netip.MustParseAddr("205.251.192.1")}},
+		{Profile: images, Candidates: []netip.Addr{netip.MustParseAddr("205.251.192.2")}},
+	}
+	report, err := runner.Run(t.Context(), Input{
+		CloudFront: []candidate.Candidate{
+			cloudFrontCandidate("205.251.192.1", "assets.example.test"),
+			cloudFrontCandidate("205.251.192.2", "images.example.test"),
+		},
+		CloudFrontRules: rules,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	profiles := Profiles{ByHostname: map[string]candidate.ProbeProfile{
+		assets.Hostname: assets,
+		images.Hostname: images,
+	}}
+	_, published, err := runner.Apply(t.Context(), report, profiles)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	want := map[string]string{
+		"assets.example.test": "205.251.192.1",
+		"images.example.test": "205.251.192.2",
+	}
+	if !maps.Equal(published.CloudFront, want) {
+		t.Errorf("the published mapping is %v, want %v", published.CloudFront, want)
+	}
+	if got := readSelector(t, selectorPath).CloudFront; !maps.Equal(got, want) {
+		t.Errorf("the mapping on disk is %v, want %v", got, want)
+	}
+}
+
+func TestRunAcceptsAGlobalWinnerWhenOneAlternativeProfilePasses(t *testing.T) {
+	// A global group configured with only alternatives has no mandatory profile:
+	// one alternative serving the address is enough to make it a winner, and the
+	// same rule must hold in the run's identity gate and in the apply's final proof.
+	fixtures := map[string]*addressFixture{
+		"104.16.0.1": {
+			port:               443,
+			tcp:                measure.TCPMetrics{Samples: runnerTCPSamples, P50MS: 10, P95MS: 20, JitterMS: 1, Loss: 0},
+			identityBodyBytes:  runnerIdentityBytes,
+			identityStatus:     200,
+			identityRefusedFor: map[string]error{"refused.example.test": errors.New("the response is a 403")},
+			transferLimit:      10 * mib,
+			transferBytes:      runnerDownloadBytes,
+			transferSpeed:      5 * mib,
+		},
+	}
+	candidates := []candidate.Candidate{globalCandidate("104.16.0.1")}
+	fake := newFakeProber(fixtures)
+	runner, selectorPath := newTestRunnerWithSelector(t, fake)
+	writeSelector(t, selectorPath, mustSelector(t, 4, "104.16.0.1", ""))
+	servedProfile := testProfile("served.example.test", 443)
+	refusedProfile := testProfile("refused.example.test", 443)
+	alternatives := []candidate.ProbeProfile{servedProfile, refusedProfile}
+	report, err := runner.Run(t.Context(), Input{
+		Cloudflare:                    candidates,
+		CloudflareAlternativeProfiles: alternatives,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	group := mustGroup(t, report, "cloudflare/")
+	if mustWinner(t, group).IP != "104.16.0.1" {
+		t.Fatalf("the winner is %s, want 104.16.0.1", group.Winner.IP)
+	}
+	profiles := Profiles{GlobalAny: alternatives}
+	_, published, err := runner.Apply(t.Context(), report, profiles)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if published.WinnerIP != "104.16.0.1" {
+		t.Errorf("the published winner is %q, want 104.16.0.1", published.WinnerIP)
 	}
 }
 

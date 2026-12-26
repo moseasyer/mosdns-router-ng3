@@ -1503,6 +1503,25 @@ class ForeignServiceTests(PreflightFixture):
                 )
                 self.assertIn(unit, problems)
 
+    def test_a_symlinked_marker_does_not_make_a_foreign_service_ours(self):
+        # The ownership claim is read without following symbolic links: a link at
+        # the marker path that points at a file naming this package is still a
+        # redirect, not a marker this package wrote at that path.
+        victim = self.write(
+            "/var/lib/mosdns/installer/real-marker",
+            f"{MANAGED_BY_VALUE}\n",
+            mode=0o600,
+        )
+        marker = self.rooted(MANAGED_BY)
+        marker.unlink()
+        marker.symlink_to(victim)
+        problems = " ".join(
+            self.answered(
+                {("systemctl", "is-active", "dnscrypt-proxy.service"): "active\n"}
+            ).problems()
+        )
+        self.assertIn("dnscrypt-proxy.service", problems)
+
     def test_does_not_refuse_a_service_this_package_owns(self):
         # Re-running the installer on a machine this package already installed is
         # an upgrade, and a router that is already active is what an upgrade finds.
@@ -2666,14 +2685,24 @@ class ArgumentArrayDisciplineTests(unittest.TestCase):
     #     `start_new_session` a few lines earlier.
     #   * `open`/`close`/`O_CREAT`/`O_RDONLY`/`fchmod` -- the control lock.
     #     `flock` is taken through a descriptor, so a lock is an open file; the
-    #     flags are the bridge's own (`O_CREAT | O_RDONLY`, never `O_WRONLY`,
-    #     so a process holding this lock has no way to modify the state it
-    #     protects), and `fchmod` pins the mode on every acquire because the
-    #     umask narrows the creation mode and a lock at 0600 would be a lock the
-    #     other service identity could never take. None of the five can start a
-    #     process, reach the environment, or name a path of its own: the path is
-    #     `CONTROL_LOCK` under the `root` a caller was handed, exactly as every
-    #     other path in this module is.
+    #     lock itself is opened `O_CREAT | O_RDONLY` with `O_NOFOLLOW |
+    #     O_NONBLOCK`, never `O_WRONLY`, so a process holding it has no way to
+    #     modify the state it protects, and `fchmod` pins the mode on every
+    #     acquire because the umask narrows the creation mode and a lock at 0600
+    #     would be a lock the other service identity could never take.
+    #
+    #   * `O_NOFOLLOW`/`O_NONBLOCK`/`O_DIRECTORY`/`fstat`/`read`/`mkdir`/`unlink`/
+    #     `O_WRONLY`/`O_EXCL` -- the safe-descriptor discipline around the
+    #     installer's own files. Reads open without following a symbolic link,
+    #     check the opened descriptor with `fstat` before reading it, and use
+    #     `O_NONBLOCK` so a FIFO cannot block before `fstat` refuses it. Directory
+    #     chains are walked with `O_DIRECTORY | O_NOFOLLOW`. Backup and marker
+    #     writes stage a same-directory temporary with `O_CREAT | O_EXCL |
+    #     O_NOFOLLOW`, pin it with `fchmod` and `fsync`, and `replace` it into
+    #     place, removing the staged name with `unlink` on failure. None of these
+    #     can start a process, reach the environment, or name a path of its own:
+    #     the path is under the `root` a caller was handed, exactly as every other
+    #     path in this module is.
     OS_ALLOWED = {
         "readlink",
         "lstat",
@@ -2688,7 +2717,17 @@ class ArgumentArrayDisciplineTests(unittest.TestCase):
         "close",
         "O_CREAT",
         "O_RDONLY",
+        "O_WRONLY",
+        "O_EXCL",
+        "O_NOFOLLOW",
+        "O_NONBLOCK",
+        "O_DIRECTORY",
         "fchmod",
+        "fstat",
+        "read",
+        "write",
+        "mkdir",
+        "unlink",
     }
     # Every attribute of `os` and `pty` that starts a process, named rather than
     # inferred. The needle list above missed all of them: `os` is imported at

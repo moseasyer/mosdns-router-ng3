@@ -105,12 +105,14 @@ CODE = code_only(SOURCE)
 PACKAGE_NAME = "mosdns-router"
 PACKAGE_VERSION = "1.4.2"
 BACKUP_PATH = "/var/lib/mosdns/installer/network-manager-backup.json"
+INSTALLER_DIRECTORY = "/var/lib/mosdns/installer"
 MANAGED_BY = "/var/lib/mosdns/installer/managed-by"
 MANAGED_BY_VALUE = "mosdns-router"
 POLICY_CONFIG = "/etc/mosdns/policy.yaml"
 DHCP_STATE_FILE = "/run/mosdns/dhcp-upstreams.json"
 DHCP_LOCK_FILE = "/run/mosdns/dhcp-bridge.lock"
 BACKUP_MODE = 0o600
+MARKER_MODE = 0o600
 BACKUP_SCHEMA_VERSION = 1
 RESOLVER_UNIT = "dnscrypt-proxy.service"
 ROUTER_UNIT = "mosdns-router.service"
@@ -1752,6 +1754,58 @@ class BackupTests(TransactionFixture):
         with self.assertRaises(installer.InstallRefused):
             installer.validate_backup(self.root, document)
 
+    def test_write_backup_refuses_a_symbolic_link_at_its_path_without_touching_the_target(self):
+        # `Path.write_text` follows a symbolic link, so a link at the backup path
+        # is a write through the link into whatever it names. The backup is the
+        # record the uninstall restores from, and the link target is not this
+        # install's to overwrite or to re-permission.
+        victim = self.write("/tmp/backup-victim", "precious\n", mode=0o644)
+        backup = self.rooted(BACKUP_PATH)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        backup.symlink_to(victim)
+        original = installer._carried_forward
+        self.addCleanup(setattr, installer, "_carried_forward", original)
+        installer._carried_forward = lambda root, document: document
+        try:
+            with self.assertRaises(installer.InstallRefused):
+                installer.write_backup(self.root, {"schema_version": BACKUP_SCHEMA_VERSION})
+        finally:
+            installer._carried_forward = original
+        self.assertEqual(victim.read_text(encoding="utf-8"), "precious\n")
+        self.assertEqual(stat.S_IMODE(victim.lstat().st_mode), 0o644)
+        self.assertTrue(backup.is_symlink(), "the symbolic link at the backup path was replaced")
+
+    def test_write_backup_refuses_a_symlinked_installer_directory(self):
+        # The installer directory sits under the group-writable state directory,
+        # so it is a path a service identity could replace with a link. Writing
+        # through that link would put a file this program believes is its root
+        # backup wherever the link points, instead of inside a directory it made.
+        outside = self.rooted("/tmp/outside-installer")
+        outside.mkdir(parents=True)
+        directory = self.rooted(INSTALLER_DIRECTORY)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        directory.symlink_to(outside)
+        with self.assertRaises(installer.InstallRefused):
+            installer.write_backup(self.root, {"schema_version": BACKUP_SCHEMA_VERSION})
+        self.assertEqual(
+            list(outside.iterdir()),
+            [],
+            "write_backup wrote through a symbolic link at its directory",
+        )
+
+    def test_a_dhcp_state_that_is_a_symbolic_link_is_refused(self):
+        # The DHCP state is read before the first mutation to record the lease.
+        # A link at its path is a redirect to another document, and a read that
+        # follows it records values this install did not observe.
+        state = self.rooted(DHCP_STATE_FILE)
+        decoy = self.write("/var/decoy-dhcp-state.json", state.read_text(encoding="utf-8"), mode=0o640)
+        state.unlink()
+        state.symlink_to(decoy)
+        result = self.run_install()
+        self.assertFalse(result.ok, "a DHCP state reached through a symbolic link was accepted")
+        self.assertIn(DHCP_STATE_FILE, result.error or "")
+        self.assertNothingChanged("the transaction read through a DHCP state symbolic link")
+
     def test_a_config_it_cannot_digest_aborts_before_anything_is_mutated(self):
         self.rooted(POLICY_CONFIG).unlink()
         result = self.run_install()
@@ -2393,6 +2447,33 @@ class MarkerTests(TransactionFixture):
         self.assertEqual(transaction.rollback(), [])
         self.assertFalse(path.exists(), "the undo of a marker that was not there left it behind")
 
+    def test_committing_the_marker_refuses_a_symbolic_link_without_touching_the_target(self):
+        # A link at the marker path used to be followed by `write_text`, so
+        # committing the marker overwrote and re-permissioned the link's target.
+        victim = self.write("/tmp/marker-victim", "precious\n", mode=0o644)
+        marker = self.rooted(MANAGED_BY)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.symlink_to(victim)
+        transaction = installer.Transaction()
+        with self.assertRaises(installer.InstallRefused):
+            installer._commit_marker(self.root, transaction)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "precious\n")
+        self.assertEqual(stat.S_IMODE(victim.lstat().st_mode), 0o644)
+        self.assertTrue(marker.is_symlink(), "the symbolic link at the marker path was replaced")
+
+    def test_restoring_an_existing_marker_refuses_a_symbolic_link(self):
+        # The undo of a marker that existed before a re-install writes the old
+        # marker back byte for byte. If the path has become a link since, writing
+        # it back must not go through the link into its target.
+        victim = self.write("/tmp/marker-undo-victim", "precious\n", mode=0o644)
+        marker = self.rooted(MANAGED_BY)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.symlink_to(victim)
+        with self.assertRaises(OSError):
+            installer._undo_marker(marker, MANAGED_BY_VALUE + "\n")
+        self.assertEqual(victim.read_text(encoding="utf-8"), "precious\n")
+        self.assertEqual(stat.S_IMODE(victim.lstat().st_mode), 0o644)
+
     def test_a_rollback_restores_the_marker_that_was_there_before(self):
         # A re-install finds the previous installation's marker. Failing the new
         # one has to put that marker back, not remove it: the router it claims is
@@ -2415,6 +2496,51 @@ class MarkerTests(TransactionFixture):
         }
         installer.install(self.root, self.good_runner(outputs=answers), clock=self.clock, probe=self.probe_for())
         self.assertFalse(self.rooted(MANAGED_BY).exists())
+
+
+class ControlLockSafetyTests(TransactionFixture):
+    """Opening the control lock follows neither a link nor a directory."""
+
+    def test_a_symbolic_link_at_the_lock_path_is_refused_without_touching_its_target(self):
+        for create in (False, True):
+            with self.subTest(create=create):
+                self.setUp()
+                victim = self.write("/tmp/lock-victim", "untouched\n", mode=0o644)
+                link = self.rooted(CONTROL_LOCK)
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(victim)
+                with self.assertRaises(installer.LockUnavailable):
+                    with installer._try_control_lock(self.root, create=create):
+                        self.fail(f"the control lock opened a symbolic link (create={create})")
+                self.assertEqual(victim.read_text(encoding="utf-8"), "untouched\n")
+                self.assertEqual(stat.S_IMODE(victim.lstat().st_mode), 0o644)
+
+    def test_a_directory_at_the_lock_path_is_refused(self):
+        for create in (False, True):
+            with self.subTest(create=create):
+                self.setUp()
+                path = self.rooted(CONTROL_LOCK)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.mkdir()
+                path.chmod(0o750)
+                with self.assertRaises(installer.LockUnavailable):
+                    with installer._try_control_lock(self.root, create=create):
+                        self.fail(f"the control lock accepted a directory (create={create})")
+                self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o750)
+
+    def test_a_symlinked_runtime_directory_is_refused_and_no_lock_is_created(self):
+        outside = self.rooted("/tmp/lock-outside")
+        outside.mkdir(parents=True)
+        runtime = self.rooted("/var/lib/mosdns/runtime")
+        runtime.rmdir()
+        runtime.symlink_to(outside)
+        with self.assertRaises(installer.LockUnavailable):
+            with installer._try_control_lock(self.root, create=True):
+                self.fail("the control lock created its lock through a symlinked directory")
+        self.assertFalse(
+            (outside / "control.lock").exists(),
+            "a lock file was created in the directory the symlink points at",
+        )
 
 
 class ReinstallTests(TransactionFixture):

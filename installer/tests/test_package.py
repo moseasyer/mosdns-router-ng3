@@ -1167,15 +1167,20 @@ class purged_sandbox:
 class _Migration:
     """One `postinst` STEP 1b run: what it printed, and the tree it left."""
 
-    def __init__(self, root, result, names, groups):
+    def __init__(self, root, result, names, groups, removed):
         self.root = root
         self.result = result
         self.names = names
         self.groups = groups
+        self._removed = removed
 
     @property
     def stderr(self):
         return self.result.stderr
+
+    @property
+    def removed(self):
+        return tuple(_lines(self._removed))
 
     def gid_of(self, path):
         """`path`'s GROUP as a number, or `None` when `path` is not there.
@@ -1236,7 +1241,13 @@ class migrated_sandbox:
     def __enter__(self):
         text = POSTINST.read_text()
         variables = shell_assignments(text)
-        for name in ("STATE_GROUP", "LEGACY_STATE_GROUP"):
+        for name in (
+            "STATE_GROUP",
+            "LEGACY_STATE_GROUP",
+            "LEGACY_ROUTER_USER",
+            "LEGACY_CONTROL_USER",
+            "LEGACY_RESOLVER_USER",
+        ):
             if name not in variables:
                 raise AssertionError(
                     f"postinst does not assign {name}, so the migration cannot be read out of it"
@@ -1244,6 +1255,9 @@ class migrated_sandbox:
         names = {
             "new_group": variables["STATE_GROUP"],
             "legacy_group": variables["LEGACY_STATE_GROUP"],
+            "legacy_router_user": variables["LEGACY_ROUTER_USER"],
+            "legacy_control_user": variables["LEGACY_CONTROL_USER"],
+            "legacy_resolver_user": variables["LEGACY_RESOLVER_USER"],
         }
 
         root = Path(scratch_directory("mosdns-postinst-migration.")) / "root"
@@ -1294,18 +1308,35 @@ class migrated_sandbox:
             "os.execv('/usr/bin/chgrp', ['chgrp'] + args)\n",
             encoding="utf-8",
         )
+        legacy_users = (
+            names["legacy_router_user"],
+            names["legacy_control_user"],
+            names["legacy_resolver_user"],
+        )
+        legacy_groups = (
+            names["legacy_resolver_user"],
+            names["legacy_group"],
+        )
+        getent_cases = "".join(
+            f'group:{name}:) printf "{name}:x:{gid}:\\n"; exit 0;;\n'
+            for name, gid in gids.items()
+        )
+        if not self.empty:
+            getent_cases = "".join(
+                f'group:{name}:) printf "{name}:x:{gids[names["legacy_group"]]}:\\n"; exit 0;;\n'
+                for name in legacy_groups
+            ) + "".join(
+                f'passwd:{name}:) printf "{name}:x:0:{gids[names["legacy_group"]]}::x:/nonexistent:/usr/sbin/nologin\\n"; exit 0;;\n'
+                for name in legacy_users
+            ) + getent_cases
         (binroot / "getent").write_text(
             "#!/bin/sh\n"
-            "case \"${1:-}:${2:-}\" in\n"
+            "case \"${1:-}:${2:-}:\" in\n"
             # Both groups exist: the step is an UPGRADE off a machine the old build
             # provisioned, so by the time STEP 1b runs the new one is already there.
-            + "".join(
-                f'group:{name}:) printf "{name}:x:{gid}:\\n"; exit 0;;\n'
-                for name, gid in gids.items()
-            )
-            + f'passwd:{names["legacy_group"]}:*) printf "{names["legacy_group"]}:x:0:'
-            f'{gids[names["legacy_group"]]}::x:/nonexistent:/usr/sbin/nologin\\n"; exit 0;;\n'
-            'esac\nexit 2\n',
+            # On a machine that never ran the package there are no legacy accounts.
+            + getent_cases
+            + 'esac\nexit 2\n',
             encoding="utf-8",
         )
         for tool in ("addgroup", "adduser", "setfacl"):
@@ -1374,6 +1405,9 @@ class migrated_sandbox:
             "set -e\n"
             f'STATE_GROUP={names["new_group"]}\n'
             f'LEGACY_STATE_GROUP={names["legacy_group"]}\n'
+            f'LEGACY_ROUTER_USER={names["legacy_router_user"]}\n'
+            f'LEGACY_CONTROL_USER={names["legacy_control_user"]}\n'
+            f'LEGACY_RESOLVER_USER={names["legacy_resolver_user"]}\n'
             + _rooted(body, str(root))
             + "\n",
             encoding="utf-8",
@@ -1383,7 +1417,7 @@ class migrated_sandbox:
             capture_output=True, text=True, timeout=120,
             env={**os.environ, "PATH": f"{binroot}{os.pathsep}{os.environ['PATH']}"},
         )
-        return _Migration(root, result, names, gids)
+        return _Migration(root, result, names, gids, removed)
 
     def __exit__(self, *exc):
         return False
@@ -1736,6 +1770,73 @@ def postinst_transaction_run(status, second_argument=None, systemd_running=True,
         line.split()
         for line in log.read_text().splitlines()
     ] if log.exists() else []
+    return completed, calls
+
+
+def prerm_run(status, systemd_running=True):
+    """Run the shipped `prerm remove` with a stub installer and systemctl.
+
+    The installer and systemctl are the two things this script is about: the
+    installer's exit status decides whether dpkg may continue the removal, and
+    systemctl's disable has to follow a successful uninstall rather than run
+    before it and leave a still-installed package's units disabled on a refusal.
+    Both stubs append to one log, so the order is a fact about the run rather than
+    a reading of the script's text.
+    """
+    text = PRERM.read_text()
+    variables = shell_assignments(text)
+    if "INSTALLER" not in variables:
+        raise AssertionError(
+            "prerm does not assign INSTALLER, so this run could not put a stub where the "
+            "removal calls the installer"
+        )
+    root = Path(scratch_directory("mosdns-prerm."))
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    binroot = root / "bin"
+    binroot.mkdir()
+    log = root / "calls.log"
+    log.write_text("", encoding="utf-8")
+
+    installer = root / "installer-stub"
+    installer.write_text(
+        "#!/bin/sh\n"
+        f"printf 'installer %s\\n' \"$*\" >> {shlex.quote(str(log))}\n"
+        f"exit {int(status)}\n",
+        encoding="utf-8",
+    )
+    installer.chmod(0o755)
+    systemctl = binroot / "systemctl"
+    systemctl.write_text(
+        "#!/bin/sh\n"
+        f"printf 'systemctl %s\\n' \"$*\" >> {shlex.quote(str(log))}\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o755)
+    runtime = root / "run-systemd-system"
+    runtime.mkdir()
+    if not systemd_running:
+        runtime.rmdir()
+
+    body = re.sub(
+        r"(?m)^INSTALLER=.*$",
+        "INSTALLER=" + shlex.quote(str(installer)),
+        text,
+        count=1,
+    )
+    body = body.replace(SYSTEMD_RUNTIME_DIRECTORY, str(runtime))
+    script = root / "prerm.sh"
+    script.write_text(body, encoding="utf-8")
+    completed = subprocess.run(
+        ["sh", str(script), "remove"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={**os.environ, "PATH": f"{binroot}{os.pathsep}{os.environ['PATH']}"},
+    )
+    calls = log.read_text(encoding="utf-8").splitlines()
     return completed, calls
 
 
@@ -4521,45 +4622,37 @@ class MaintainerScriptTests(_Staged):
                 f"{creating.group(0) if creating else ''}",
             )
 
-    def test_an_upgrade_moves_the_state_directories_before_it_drops_the_old_group(self):
-        """The order inside the migration, and it is the whole of it.
+    def test_an_upgrade_moves_the_state_directories_without_removing_legacy_accounts(self):
+        """The migration hands the state trees to the new group and nothing more.
 
-        A state directory still owned by a group that is about to be deleted leaves
-        the units unable to write it, and nothing in the transaction would say why:
-        the preflight refuses on the group, the router cannot publish, and the
-        message names a permission rather than a rename. So the chown and the ACL
-        come first and the `delgroup` last, in the script's own text.
+        A legacy account can be another package's identity -- `dnscrypt-proxy` is
+        the upstream package's own, and `mosdns` is short enough to collide with an
+        unrelated package -- so ownership of those names cannot be proved from
+        here. The chgrp and the ACL re-application still have to happen; deleting
+        those accounts is left to an operator who can inspect them.
         """
         run = "\n".join(executed_lines(POSTINST.read_text()))
         # A REGEX and not `run.index('chgrp "$STATE_GROUP"')`, because the migration
-        # now runs `chgrp -R` and the literal stopped being in the script -- so the
-        # lookup raised ValueError, and a case that cannot find the command it is
-        # ordering reports a broken script either way. Any option between the verb
-        # and the variable is accepted here on purpose: what this case orders is
-        # the chgrp against the delgroup, and `-R` is an argument to the first rather
-        # than a different command.
+        # runs `chgrp -R` and the literal is not in the script. Any option between
+        # the verb and the variable is accepted here on purpose: what this case
+        # holds is that the migration hands the tree over, not the option spelling.
         chgrp_match = re.search(r'chgrp(?:\s+-\S+)*\s+"\$STATE_GROUP"', run)
         self.assertIsNotNone(
             chgrp_match,
             "postinst no longer hands the state trees to the new group at all, so every "
-            "file in them keeps the gid of the group this step is about to delete",
+            "file in them keeps the old group's gid",
         )
-        chgrp = chgrp_match.start()
-        acl = run.index('setfacl -d -m g::rwx')
-        deluser = run.index('deluser --system')
-        delgroup = run.index('delgroup --system')
-        self.assertLess(
-            chgrp, delgroup,
-            "the old group is removed before the state directories are handed to the "
-            "new one, so the units have nothing to write and preflight says nothing "
-            "about a rename",
+        self.assertIn('setfacl -d -m g::rwx', run)
+        self.assertNotIn(
+            "deluser --system",
+            run,
+            "postinst still runs deluser on a legacy account whose ownership it cannot prove",
         )
-        self.assertLess(
-            acl, delgroup,
-            "the old group is removed before the default ACL is re-applied, and a "
-            "default ACL grants by group, so the re-application has to follow the chown",
+        self.assertNotIn(
+            "delgroup --system",
+            run,
+            "postinst still runs delgroup on a legacy group whose ownership it cannot prove",
         )
-        self.assertLess(deluser, delgroup, "a user is removed after the group that is its primary group")
         # Every one of the four directories is chowned, not just the parent. The
         # runtime and lists directories are where every published file lands, and a
         # parent-only chown leaves them on the old group.
@@ -4676,6 +4769,37 @@ class MaintainerScriptTests(_Staged):
                         "ownership marker and the recorded NetworkManager values -- "
                         "the two documents an uninstall reads to decide whether it "
                         "may put the machine's DNS back",
+                    )
+
+    def test_an_upgrade_reports_legacy_accounts_instead_of_removing_them(self):
+        with migrated_sandbox() as migration:
+            self.assertEqual(
+                migration.result.returncode, 0,
+                f"the migration failed, so nothing below is about its report: "
+                f"{migration.stderr}",
+            )
+            self.assertEqual(
+                migration.removed, (),
+                f"postinst removed legacy account(s) whose ownership it cannot prove: "
+                f"{migration.removed}",
+            )
+            for key in (
+                "legacy_router_user",
+                "legacy_control_user",
+                "legacy_resolver_user",
+            ):
+                with self.subTest(account=key):
+                    name = migration.names[key]
+                    self.assertIn(
+                        f"sudo deluser --system {name}", migration.stderr,
+                        f"postinst did not tell the operator how to clean up the old {name} account",
+                    )
+            for key in ("legacy_resolver_user", "legacy_group"):
+                with self.subTest(group=key):
+                    name = migration.names[key]
+                    self.assertIn(
+                        f"sudo delgroup --system {name}", migration.stderr,
+                        f"postinst did not tell the operator how to clean up the old {name} group",
                     )
 
     def test_a_migration_that_finds_no_state_tree_is_not_a_failure(self):
@@ -5315,6 +5439,48 @@ class MaintainerScriptTests(_Staged):
                     f"{function} gained a disable step: a plain uninstall with no package removal "
                     "would disable a unit the operator still has installed",
                 )
+
+    def test_prerm_disables_the_units_only_after_the_uninstaller_succeeds(self):
+        completed, calls = prerm_run(0)
+        self.assertEqual(
+            completed.returncode, 0,
+            f"prerm refused a successful uninstall:\n{completed.stderr}",
+        )
+        self.assertEqual(calls[:1], ["installer uninstall"], f"prerm calls were {calls}")
+        self.assertEqual(len(calls), 2, f"prerm calls were {calls}")
+        self.assertTrue(calls[1].startswith("systemctl disable "), f"prerm calls were {calls}")
+        disabled = calls[1].split()[2:]
+        self.assertEqual(
+            set(disabled),
+            {
+                "mosdns-router.service",
+                "dnscrypt-proxy.service",
+                "mosdns-cdn-optimizer.timer",
+                "mosdns-cdn-health.timer",
+                "mosdns-list-check.timer",
+                "mosdns-watchdog.timer",
+            },
+            f"prerm disabled {disabled}",
+        )
+        self.assertEqual(len(disabled), 6, f"prerm disabled {disabled}")
+
+    def test_prerm_leaves_the_units_enabled_when_the_uninstaller_fails(self):
+        for status in (5, 6, 42):
+            with self.subTest(status=status):
+                completed, calls = prerm_run(status)
+                self.assertEqual(completed.returncode, 1, f"prerm exited {completed.returncode}")
+                self.assertEqual(
+                    calls, ["installer uninstall"],
+                    f"prerm changed systemd state despite uninstaller exit {status}: {calls}",
+                )
+
+    def test_prerm_disables_nothing_where_systemd_is_not_running(self):
+        completed, calls = prerm_run(0, systemd_running=False)
+        self.assertEqual(
+            completed.returncode, 0,
+            f"prerm refused a successful uninstall without systemd:\n{completed.stderr}",
+        )
+        self.assertEqual(calls, ["installer uninstall"], f"prerm calls were {calls}")
 
     def test_prerm_tells_the_installers_two_refusals_apart_and_says_what_dpkg_will_do(self):
         """dpkg ABORTS a removal whose pre-removal script exits non-zero.

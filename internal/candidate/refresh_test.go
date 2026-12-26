@@ -12,11 +12,14 @@ package candidate
 // and it produces them from a document the sampler would also have accepted.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -445,4 +448,447 @@ func TestReadPublishedReportsACacheItCannotRead(t *testing.T) {
 			t.Error("a document this build cannot parse was reported as a list that matches its envelope: nothing checked that")
 		}
 	})
+}
+
+// snapshotPublishedDirectory records every file in a directory with its bytes,
+// so a failed publication can be held to leaving the previous pair exactly as it
+// was, staged and backup leftovers included.
+func snapshotPublishedDirectory(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	state := make(map[string][]byte, len(entries))
+	for _, entry := range entries {
+		contents, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		state[entry.Name()] = contents
+	}
+	return state
+}
+
+func publishedNames(state map[string][]byte) []string {
+	names := make([]string, 0, len(state))
+	for name := range state {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func assertPublishedDirectoryMatches(t *testing.T, dir string, want map[string][]byte) {
+	t.Helper()
+	got := snapshotPublishedDirectory(t, dir)
+	if len(got) != len(want) {
+		t.Fatalf("%s holds %v, want exactly %v", dir, publishedNames(got), publishedNames(want))
+	}
+	for name, expected := range want {
+		actual, ok := got[name]
+		if !ok {
+			t.Errorf("%s: %s is missing", dir, name)
+			continue
+		}
+		if !bytes.Equal(actual, expected) {
+			t.Errorf("%s: %s =\n%s\nwant\n%s", dir, name, actual, expected)
+		}
+	}
+}
+
+// publishedPairBeforeAReplacement publishes the previous good pair, snapshots
+// it, and points the fake origin at a different document so a failed refresh
+// that wrongly publishes one half is visible against the snapshot.
+func publishedPairBeforeAReplacement(t *testing.T) (*fakeOrigin, string, string, map[string][]byte) {
+	t.Helper()
+	origin := newFakeOrigin(t, standardDocument(), fixtureETag)
+	dir := t.TempDir()
+	cachePath := filepath.Join(dir, "cloudflare-ips.json")
+	if _, err := newTestSource(t, origin, cachePath).Refresh(t.Context()); err != nil {
+		t.Fatalf("publish the previous pair: %v", err)
+	}
+	before := snapshotPublishedDirectory(t, dir)
+	origin.mutex.Lock()
+	origin.document = cloudflareDocument("198.41.128.0/17", fixtureIPv6CIDRs, `W/"replacement"`)
+	origin.etag = `W/"replacement"`
+	origin.mutex.Unlock()
+	return origin, dir, cachePath, before
+}
+
+func TestARefreshPublishesBothFilesWithoutLeavingStagedOrBackupFiles(t *testing.T) {
+	// A successful publication leaves exactly the two artifacts, with the cache
+	// envelope replaced first and the rendered list second, so no staged file or
+	// backup copy survives in a directory an operator inspects.
+	origin := newFakeOrigin(t, standardDocument(), fixtureETag)
+	dir := t.TempDir()
+	cachePath := filepath.Join(dir, "cloudflare-ips.json")
+	source := newTestSource(t, origin, cachePath)
+	var order []string
+	ops := defaultFileOps()
+	rename := ops.rename
+	ops.rename = func(from, to string) error {
+		order = append(order, filepath.Base(to))
+		return rename(from, to)
+	}
+	source.ops = ops
+
+	if _, err := source.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+
+	wantOrder := "cloudflare-ips.json," + DefaultCloudflarePrefixFileName
+	if got := strings.Join(order, ","); got != wantOrder {
+		t.Errorf("publication order = %q, want %q", got, wantOrder)
+	}
+	state := snapshotPublishedDirectory(t, dir)
+	if got := strings.Join(publishedNames(state), ","); got != wantOrder {
+		t.Fatalf("published directory holds %q, want exactly the two published artifacts", got)
+	}
+	if got, want := string(state[DefaultCloudflarePrefixFileName]), "104.16.0.0/22\n172.64.0.0/21\n"; got != want {
+		t.Errorf("published prefix list = %q, want %q", got, want)
+	}
+	published, err := ReadPublished(cachePath)
+	if err != nil {
+		t.Fatalf("ReadPublished: %v", err)
+	}
+	if !published.Present || !published.Consistent {
+		t.Errorf("a successful publication was reported as present=%t consistent=%t", published.Present, published.Consistent)
+	}
+}
+
+func TestAFailedPublicationRestoresThePreviousPair(t *testing.T) {
+	// The two files cannot be renamed into place as one operation, so a failure
+	// after the first rename has to put that file back before returning: a failed
+	// refresh must leave the previous envelope and list byte for byte rather than
+	// a pair that disagrees with itself.
+	tests := []struct {
+		name    string
+		breakIt func(*fileOps)
+	}{
+		{
+			name: "the prefix list cannot be renamed",
+			breakIt: func(ops *fileOps) {
+				calls := 0
+				rename := ops.rename
+				ops.rename = func(from, to string) error {
+					calls++
+					if calls == 2 {
+						return errors.New("injected prefix rename failure")
+					}
+					return rename(from, to)
+				}
+			},
+		},
+		{
+			name: "the prefix list directory cannot be flushed",
+			breakIt: func(ops *fileOps) {
+				calls := 0
+				syncDir := ops.syncDir
+				ops.syncDir = func(path string) error {
+					calls++
+					if calls == 2 {
+						return errors.New("injected prefix directory sync failure")
+					}
+					return syncDir(path)
+				}
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			origin, dir, cachePath, before := publishedPairBeforeAReplacement(t)
+			ops := defaultFileOps()
+			test.breakIt(&ops)
+			source := newTestSource(t, origin, cachePath)
+			source.ops = ops
+
+			_, err := source.Refresh(t.Context())
+			if err == nil {
+				t.Fatal("Refresh reported success although the second publication step failed")
+			}
+			if !strings.Contains(err.Error(), "injected") {
+				t.Errorf("error = %v, want it to carry the injected failure", err)
+			}
+			if !strings.Contains(err.Error(), DefaultCloudflarePrefixFileName) {
+				t.Errorf("error = %v, want it to name the prefix list path", err)
+			}
+			assertPublishedDirectoryMatches(t, dir, before)
+			published, readErr := ReadPublished(cachePath)
+			if readErr != nil {
+				t.Fatalf("ReadPublished: %v", readErr)
+			}
+			if !published.Present || !published.Consistent {
+				t.Errorf("the previous pair was left present=%t consistent=%t", published.Present, published.Consistent)
+			}
+		})
+	}
+}
+
+func TestAPublicationThatFailsBeforeAnyRenameLeavesThePairUntouched(t *testing.T) {
+	// A failure while staging a file, taking a backup, or on the first rename
+	// happens before either published file has been replaced. There is nothing
+	// to restore then, so no restore may run and the previous pair has to come
+	// out untouched with no staged or backup leftovers.
+	tests := []struct {
+		name       string
+		breakIt    func(*fileOps)
+		wantStep   string
+		wantRename int
+	}{
+		{
+			name: "the second staged file cannot be flushed",
+			breakIt: func(ops *fileOps) {
+				flushes := 0
+				syncFile := ops.syncFile
+				ops.syncFile = func(file *os.File) error {
+					flushes++
+					if flushes == 2 {
+						return errors.New("injected staged file flush failure")
+					}
+					return syncFile(file)
+				}
+			},
+			wantStep:   "sync temporary file",
+			wantRename: 0,
+		},
+		{
+			name: "the first backup cannot be flushed",
+			breakIt: func(ops *fileOps) {
+				flushes := 0
+				syncFile := ops.syncFile
+				ops.syncFile = func(file *os.File) error {
+					flushes++
+					// The two staged files are flushed first, then the backups.
+					if flushes == 3 {
+						return errors.New("injected backup flush failure")
+					}
+					return syncFile(file)
+				}
+			},
+			wantStep:   "sync backup",
+			wantRename: 0,
+		},
+		{
+			name: "the first rename fails",
+			breakIt: func(ops *fileOps) {
+				calls := 0
+				rename := ops.rename
+				ops.rename = func(from, to string) error {
+					calls++
+					if calls == 1 {
+						return errors.New("injected first rename failure")
+					}
+					return rename(from, to)
+				}
+			},
+			wantStep:   "publish cache envelope",
+			wantRename: 1,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			origin, dir, cachePath, before := publishedPairBeforeAReplacement(t)
+			ops := defaultFileOps()
+			test.breakIt(&ops)
+			renames := 0
+			rename := ops.rename
+			ops.rename = func(from, to string) error {
+				renames++
+				return rename(from, to)
+			}
+			source := newTestSource(t, origin, cachePath)
+			source.ops = ops
+
+			_, err := source.Refresh(t.Context())
+			if err == nil {
+				t.Fatal("Refresh reported success although it failed before any file was published")
+			}
+			if !strings.Contains(err.Error(), test.wantStep) {
+				t.Errorf("error = %v, want it to name the %q step", err, test.wantStep)
+			}
+			if !strings.Contains(err.Error(), "injected") {
+				t.Errorf("error = %v, want it to carry the injected failure", err)
+			}
+			if renames != test.wantRename {
+				t.Errorf("publication attempted %d renames, want %d: a failure before a replacement owes no restore", renames, test.wantRename)
+			}
+			assertPublishedDirectoryMatches(t, dir, before)
+		})
+	}
+}
+
+func TestAFailedFirstPublicationRemovesTheFilesItCreated(t *testing.T) {
+	// A first publication has no previous pair to restore, so a failure after
+	// either file was renamed into place has to remove what it created. Leaving
+	// one half behind would be a pair that does not describe the same document.
+	tests := []struct {
+		name    string
+		breakIt func(*fileOps)
+	}{
+		{
+			name: "the second rename fails",
+			breakIt: func(ops *fileOps) {
+				calls := 0
+				rename := ops.rename
+				ops.rename = func(from, to string) error {
+					calls++
+					if calls == 2 {
+						return errors.New("injected second rename failure")
+					}
+					return rename(from, to)
+				}
+			},
+		},
+		{
+			name: "the second directory sync fails",
+			breakIt: func(ops *fileOps) {
+				calls := 0
+				syncDir := ops.syncDir
+				ops.syncDir = func(path string) error {
+					calls++
+					if calls == 2 {
+						return errors.New("injected second directory sync failure")
+					}
+					return syncDir(path)
+				}
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			origin := newFakeOrigin(t, standardDocument(), fixtureETag)
+			dir := t.TempDir()
+			cachePath := filepath.Join(dir, "cloudflare-ips.json")
+			ops := defaultFileOps()
+			test.breakIt(&ops)
+			source := newTestSource(t, origin, cachePath)
+			source.ops = ops
+
+			if _, err := source.Refresh(t.Context()); err == nil {
+				t.Fatal("Refresh reported success although the first publication failed")
+			}
+			assertPublishedDirectoryMatches(t, dir, map[string][]byte{})
+		})
+	}
+}
+
+func TestAPublicationThatCannotRestoreKeepsAndNamesItsBackups(t *testing.T) {
+	// If a failure after both renames is followed by failing restores, the two
+	// backups are then the only copies of what was published before. Neither may
+	// be cleaned up, both restores have to be attempted, and the error has to
+	// name each kept backup.
+	origin, dir, cachePath, before := publishedPairBeforeAReplacement(t)
+	renames, syncs := 0, 0
+	ops := defaultFileOps()
+	syncDir := ops.syncDir
+	ops.syncDir = func(path string) error {
+		syncs++
+		if syncs == 2 {
+			return errors.New("injected directory sync failure")
+		}
+		return syncDir(path)
+	}
+	rename := ops.rename
+	ops.rename = func(from, to string) error {
+		renames++
+		if renames > 2 {
+			return errors.New("injected restore failure")
+		}
+		return rename(from, to)
+	}
+	source := newTestSource(t, origin, cachePath)
+	source.ops = ops
+
+	_, err := source.Refresh(t.Context())
+	if err == nil {
+		t.Fatal("Refresh reported success although neither publication nor rollback worked")
+	}
+	if !strings.Contains(err.Error(), "injected restore failure") {
+		t.Errorf("error = %v, want it to carry the injected restore failure", err)
+	}
+	state := snapshotPublishedDirectory(t, dir)
+	var backups []string
+	for _, name := range publishedNames(state) {
+		if strings.HasSuffix(name, ".bak") {
+			backups = append(backups, name)
+		}
+	}
+	if len(backups) != 2 {
+		t.Fatalf("%s holds %v, want a kept backup of both the cache envelope and the prefix list", dir, publishedNames(state))
+	}
+	for _, backup := range backups {
+		if !strings.Contains(err.Error(), backup) {
+			t.Errorf("error = %v, want it to name the kept backup %s", err, backup)
+		}
+	}
+	kept := map[string]bool{
+		string(before["cloudflare-ips.json"]):           false,
+		string(before[DefaultCloudflarePrefixFileName]): false,
+	}
+	for _, backup := range backups {
+		if _, ok := kept[string(state[backup])]; ok {
+			kept[string(state[backup])] = true
+		}
+	}
+	for contents, found := range kept {
+		if !found {
+			t.Errorf("no kept backup holds the previous file %q", contents)
+		}
+	}
+}
+
+func TestAPublicationRestoresTheOtherFileWhenOneRestoreFails(t *testing.T) {
+	// The prefix list's restore fails first, and the cache envelope is still
+	// owed its restore. Attempting it leaves the previous envelope on disk, with
+	// the list's backup named in the error as the only copy of the old list.
+	origin, dir, cachePath, before := publishedPairBeforeAReplacement(t)
+	renames, syncs := 0, 0
+	ops := defaultFileOps()
+	syncDir := ops.syncDir
+	ops.syncDir = func(path string) error {
+		syncs++
+		if syncs == 2 {
+			return errors.New("injected directory sync failure")
+		}
+		return syncDir(path)
+	}
+	rename := ops.rename
+	ops.rename = func(from, to string) error {
+		renames++
+		// Renames 1 and 2 publish the pair; rename 3 restores the prefix list.
+		if renames == 3 {
+			return errors.New("injected prefix restore failure")
+		}
+		return rename(from, to)
+	}
+	source := newTestSource(t, origin, cachePath)
+	source.ops = ops
+
+	_, err := source.Refresh(t.Context())
+	if err == nil {
+		t.Fatal("Refresh reported success although the prefix list restore failed")
+	}
+	if !strings.Contains(err.Error(), "injected prefix restore failure") {
+		t.Errorf("error = %v, want it to carry the injected restore failure", err)
+	}
+	state := snapshotPublishedDirectory(t, dir)
+	var backups []string
+	for _, name := range publishedNames(state) {
+		if strings.HasSuffix(name, ".bak") {
+			backups = append(backups, name)
+		}
+	}
+	if len(backups) != 1 {
+		t.Fatalf("%s holds %v, want only the prefix list backup kept", dir, publishedNames(state))
+	}
+	if !strings.Contains(err.Error(), backups[0]) {
+		t.Errorf("error = %v, want it to name the kept backup %s", err, backups[0])
+	}
+	if !bytes.Equal(state[backups[0]], before[DefaultCloudflarePrefixFileName]) {
+		t.Errorf("kept prefix backup = %q, want the previous list %q", state[backups[0]], before[DefaultCloudflarePrefixFileName])
+	}
+	if !bytes.Equal(state["cloudflare-ips.json"], before["cloudflare-ips.json"]) {
+		t.Errorf("cache envelope after the failed rollback = %q, want the previous envelope %q", state["cloudflare-ips.json"], before["cloudflare-ips.json"])
+	}
 }

@@ -205,18 +205,25 @@ func (s *HTTPCloudflareSource) standInFor(cause error) (cloudflareRanges, fetche
 // publish writes both artifacts of one accepted document and reports how many
 // prefixes the list holds.
 //
-// The two files are one publication, so the order is chosen so a refusal leaves
-// neither half behind: the list is rendered first, and only a document that
-// renders is stored and written. Storing first would leave an envelope in the
-// cache describing a document the render then refused, and the next run would
-// revalidate against it and be told the origin published ranges this build
-// cannot use.
+// The two files are one publication, so both are staged and flushed before
+// either is renamed into place and both are backed up before the first rename. A
+// failure at any step restores every file already replaced, in reverse order, so
+// a failed publication leaves the previous pair byte for byte rather than a new
+// envelope beside an old list, and a restore that fails keeps its backup and
+// names it in the error. A process killed between the two renames is the one
+// failure rollback cannot undo; each file is still whole, and ReadPublished
+// reports the disagreement through Consistent until the next publication writes
+// both. The envelope is renamed first and the list second, preserving the order
+// the two files were written in before this transaction, so a crash leaves a new
+// envelope the next refresh can republish from beside the last complete list.
 //
-// The envelope is stored only because the document was accepted, so the cache
-// never holds a body a caller refused, and a stale document is already stored. The
-// list is rendered from the document in memory rather than read back from the
-// envelope, so the two files can never describe different documents, and it costs
-// no second request.
+// The list is rendered before anything is staged, so a document this build
+// cannot render never reaches either file. The envelope is stored only because
+// the document was accepted, so the cache never holds a body a caller refused,
+// and a stale document is already stored: that publication writes only the list.
+// The list is rendered from the document in memory rather than read back from
+// the envelope, so the two files can never describe different documents, and it
+// costs no second request.
 //
 // The count is the list's own, after deduplication and masking, because that is
 // what a reader of the file will find in it.
@@ -225,10 +232,27 @@ func (s *HTTPCloudflareSource) publish(document cloudflareRanges, fetched fetche
 	if err != nil {
 		return 0, err
 	}
-	if err := storeDocument(s.cachePath, fetched); err != nil {
+	documents := make([]publishDocument, 0, 2)
+	cacheContents, store, err := cacheContentsFor(s.cachePath, fetched)
+	if err != nil {
 		return 0, err
 	}
-	return countPrefixLines(contents), writeTextFile(prefixPathFor(s.cachePath), contents)
+	if store {
+		documents = append(documents, publishDocument{
+			name:     "cache envelope",
+			path:     s.cachePath,
+			contents: cacheContents,
+		})
+	}
+	documents = append(documents, publishDocument{
+		name:     "prefix list",
+		path:     prefixPathFor(s.cachePath),
+		contents: contents,
+	})
+	if err := publishDocuments(documents, s.resolvedFileOps()); err != nil {
+		return 0, err
+	}
+	return countPrefixLines(contents), nil
 }
 
 // PublishedRanges is what the two published range artifacts on disk hold.
@@ -241,11 +265,13 @@ type PublishedRanges struct {
 	// nothing about whether they agree.
 	Present bool
 	// Consistent reports that the prefix list is exactly what this build would
-	// publish from the document the envelope records. The two files are each
-	// replaced by a rename and are never half-written, so they cannot disagree
-	// because of a crash -- they can only disagree because something else wrote
-	// one of them, and a rewriter classifying against a list its neighbour does
-	// not describe is exactly the state this flag exists to make visible.
+	// publish from the document the envelope records. Each file is replaced by a
+	// rename and is never half-written, but the two files cannot be renamed into
+	// place as one operation: a publication that fails cleanly restores the pair
+	// before returning, while a process killed between the two renames can leave
+	// a new envelope beside an old list or the reverse. A rewriter classifying
+	// against a list its neighbour does not describe is exactly the state this
+	// flag exists to make visible, and the next publication writes both again.
 	Consistent bool
 	// URL and ETag are the envelope's own record of where the document came from.
 	URL  string
@@ -277,6 +303,12 @@ type PublishedRanges struct {
 // path holding nothing: an unreadable path is a question this report cannot
 // answer, while an absent or unusable artifact is an answer, and a report-only
 // mode has to be able to state the answer without failing.
+//
+// The two files are read separately and without a lock, so a report can observe
+// the pair while a publication is in flight or after a process was killed between
+// its two renames. A clean failure restores the previous pair before returning;
+// a surviving disagreement is reported as Present but not Consistent, never
+// silently flattened into either answer.
 func ReadPublished(cachePath string) (PublishedRanges, error) {
 	published := PublishedRanges{
 		CachePath:  cachePath,

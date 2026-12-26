@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 )
 
 const (
@@ -95,8 +94,9 @@ const (
 // error rather than an empty body, because a validator that revalidates nothing
 // can only mean the cache was lost.
 //
-// Nothing is written here. A document is stored by storeDocument, once the caller
-// has accepted it, so a body this build refuses never reaches the disk.
+// Nothing is written here. A document is published by HTTPCloudflareSource.publish
+// once the caller has accepted it, so a body this build refuses never reaches the
+// disk.
 func fetchDocument(ctx context.Context, client *http.Client, sourceURL, cachePath string, policy validatorPolicy) (fetchedDocument, error) {
 	cached, cachedOK := readCache(cachePath, sourceURL)
 
@@ -156,11 +156,14 @@ func staleInsteadOf(cached cacheDocument, cachedOK bool, sourceURL string, cause
 	return fetchedDocument{Body: cached.Body, URL: sourceURL, Validator: cached.ETag, Stale: true}, nil
 }
 
-// storeDocument records a freshly read document under the injected path, once the
-// caller has accepted it. A stale document is already stored, and a document with
-// no validator is not stored at all: readCache would refuse it on the next run, so
-// the file could never be used for anything and would only be there to be
-// distrusted.
+// cacheContentsFor encodes the envelope to publish for a document the caller has
+// accepted, and reports false when there is no cache write to make. It is kept
+// separate from publication so both range artifacts can be staged and published
+// as one pair: encoding happens before either file starts to change.
+//
+// A stale document is already stored, and a document with no validator is not
+// stored at all: readCache would refuse it on the next run, so the file could
+// never be used for anything and would only be there to be distrusted.
 //
 // A document read from a package's pinned snapshot is stored even though it is
 // stale, and that is the one exception here with a reason rather than a
@@ -171,16 +174,20 @@ func staleInsteadOf(cached cacheDocument, cachedOK bool, sourceURL string, cause
 // makes the next offline run a cache stand-in rather than a second read of the
 // package's own copy, so a pin is consulted once per machine rather than once per
 // install.
-func storeDocument(cachePath string, fetched fetchedDocument) error {
+func cacheContentsFor(cachePath string, fetched fetchedDocument) ([]byte, bool, error) {
 	if (fetched.Stale && !fetched.Pinned) || fetched.Validator == "" {
-		return nil
+		return nil, false, nil
 	}
-	return writeCache(cachePath, cacheDocument{
+	contents, err := json.Marshal(cacheDocument{
 		SchemaVersion: cacheSchemaVersion,
 		URL:           fetched.URL,
 		ETag:          fetched.Validator,
 		Body:          fetched.Body,
 	})
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: encode cache: %w", cachePath, err)
+	}
+	return append(contents, '\n'), true, nil
 }
 
 // readCache returns the cached document for exactly this source URL, and reports
@@ -248,54 +255,4 @@ func readEnvelopeFile(path string) (cacheDocument, error) {
 		return cacheDocument{}, fmt.Errorf("%s: the cache records no document", path)
 	}
 	return document, nil
-}
-
-// writeCache stores one document under the injected path, creating the directory
-// when it is missing and replacing the file through a temporary name in the same
-// directory, so a reader never sees a half-written document and a crash never
-// leaves a stray one behind.
-func writeCache(cachePath string, document cacheDocument) error {
-	contents, err := json.Marshal(document)
-	if err != nil {
-		return fmt.Errorf("%s: encode cache: %w", cachePath, err)
-	}
-	contents = append(contents, '\n')
-	directory := filepath.Dir(cachePath)
-	if err := os.MkdirAll(directory, 0o755); err != nil {
-		return fmt.Errorf("%s: create %s: %w", cachePath, directory, err)
-	}
-	handle, err := os.CreateTemp(directory, filepath.Base(cachePath)+".*")
-	if err != nil {
-		return fmt.Errorf("%s: create a temporary file in %s: %w", cachePath, directory, err)
-	}
-	temporary := handle.Name()
-	if err := storeCacheFile(handle, temporary, cachePath, contents); err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	if err := os.Rename(temporary, cachePath); err != nil {
-		_ = os.Remove(temporary)
-		return fmt.Errorf("%s: replace the cache: %w", cachePath, err)
-	}
-	return nil
-}
-
-func storeCacheFile(handle *os.File, temporary, cachePath string, contents []byte) error {
-	if _, err := handle.Write(contents); err != nil {
-		_ = handle.Close()
-		return fmt.Errorf("%s: write %s: %w", cachePath, temporary, err)
-	}
-	if err := handle.Sync(); err != nil {
-		_ = handle.Close()
-		return fmt.Errorf("%s: sync %s: %w", cachePath, temporary, err)
-	}
-	if err := handle.Close(); err != nil {
-		return fmt.Errorf("%s: close %s: %w", cachePath, temporary, err)
-	}
-	// The cached document is published reference data, not a secret, and the
-	// reader in the other half of this project runs as an unprivileged user.
-	if err := os.Chmod(temporary, 0o644); err != nil {
-		return fmt.Errorf("%s: set the mode of %s: %w", cachePath, temporary, err)
-	}
-	return nil
 }

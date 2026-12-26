@@ -1360,6 +1360,7 @@ func (r *Runner) Apply(ctx context.Context, report Report, profiles Profiles) (a
 		published.LastSuccess = r.now()
 		published.WinnerProofUntil = r.now().Add(WinnerProofTTL)
 	}
+	cloudFrontCloned := false
 	for _, decision := range proved {
 		switch decision.group.Hostname {
 		case "":
@@ -1367,10 +1368,13 @@ func (r *Runner) Apply(ctx context.Context, report Report, profiles Profiles) (a
 			published.FallbackIP = fallbackAfter(decision.winner.IP.String(), current)
 			published.Provider = string(candidate.ProviderCloudflare)
 		default:
-			if published.CloudFront == nil {
-				published.CloudFront = make(map[string]string, len(current.CloudFront)+1)
-			} else {
-				published.CloudFront = maps.Clone(current.CloudFront)
+			if !cloudFrontCloned {
+				if current.CloudFront == nil {
+					published.CloudFront = make(map[string]string, len(proved))
+				} else {
+					published.CloudFront = maps.Clone(current.CloudFront)
+				}
+				cloudFrontCloned = true
 			}
 			published.CloudFront[decision.group.Hostname] = decision.winner.IP.String()
 		}
@@ -2061,7 +2065,8 @@ type measuredGroup struct {
 	// profiles is the complete set used for port validation and reporting.
 	profiles []candidate.ProbeProfile
 	// requiredProfiles must all pass; anyProfiles is the optional alternative set
-	// of which at least one must pass. Both are empty for legacy all-required groups.
+	// of which at least one must pass. requiredProfiles may be empty when only
+	// alternatives were configured.
 	requiredProfiles []candidate.ProbeProfile
 	anyProfiles      []candidate.ProbeProfile
 	// port is the port this group is measured at, which is the port its profiles
@@ -2373,9 +2378,6 @@ func (run *runState) proveIdentity(ctx context.Context) error {
 		}
 		proved := true
 		required, alternatives := group.requiredProfiles, group.anyProfiles
-		if required == nil {
-			required = group.profiles // legacy groups and CloudFront remain all-required
-		}
 		probe := func(profile candidate.ProbeProfile) error {
 			metrics, probeErr := run.runner.prober.HTTPS(ctx, subject, profile)
 			found.identityBytes += metrics.BodyBytes

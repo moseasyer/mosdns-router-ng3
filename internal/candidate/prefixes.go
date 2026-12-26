@@ -3,7 +3,6 @@ package candidate
 import (
 	"fmt"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"slices"
 )
@@ -35,11 +34,11 @@ const DefaultCloudflarePrefixFileName = "cloudflare-prefixes.txt"
 // once.
 //
 // It renders rather than writes, because HTTPCloudflareSource.publish is what
-// writes, and it writes this beside the envelope it stores in the same call. That
-// write is a temporary file in the same directory and a rename, with the same mode
-// discipline the cache uses, because this file is replaced while a router is
-// reading it and a reader must never see half of it. A stale document publishes
-// too: it is the last document this build accepted, so its ranges are the ones a
+// writes, and it writes this beside the envelope it stores in the same call. The
+// publication stages both files, backs up the previous ones, and replaces them
+// with renames, so this file is never half-written while a router is reading it,
+// with the same mode discipline the cache uses. A stale document publishes too:
+// it is the last document this build accepted, so its ranges are the ones a
 // classification should be made against, and refusing to publish them would leave
 // the rewriter with whatever it had before, which may be nothing at all.
 //
@@ -89,43 +88,4 @@ func comparePrefixes(first, second netip.Prefix) int {
 		return result
 	}
 	return first.Bits() - second.Bits()
-}
-
-// writeTextFile publishes one file through a same-directory temporary and a
-// rename, with the same mode the cache uses: the prefix list is published
-// reference data read by an unprivileged process in another service, not router
-// state.
-func writeTextFile(path string, contents []byte) error {
-	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, 0o755); err != nil {
-		return fmt.Errorf("%s: create %s: %w", path, directory, err)
-	}
-	handle, err := os.CreateTemp(directory, filepath.Base(path)+".*")
-	if err != nil {
-		return fmt.Errorf("%s: create a temporary file in %s: %w", path, directory, err)
-	}
-	temporary := handle.Name()
-	if _, err := handle.Write(contents); err != nil {
-		_ = handle.Close()
-		_ = os.Remove(temporary)
-		return fmt.Errorf("%s: write %s: %w", path, temporary, err)
-	}
-	if err := handle.Sync(); err != nil {
-		_ = handle.Close()
-		_ = os.Remove(temporary)
-		return fmt.Errorf("%s: sync %s: %w", path, temporary, err)
-	}
-	if err := handle.Close(); err != nil {
-		_ = os.Remove(temporary)
-		return fmt.Errorf("%s: close %s: %w", path, temporary, err)
-	}
-	if err := os.Chmod(temporary, 0o644); err != nil {
-		_ = os.Remove(temporary)
-		return fmt.Errorf("%s: set the mode of %s: %w", path, temporary, err)
-	}
-	if err := os.Rename(temporary, path); err != nil {
-		_ = os.Remove(temporary)
-		return fmt.Errorf("%s: replace the prefix list: %w", path, err)
-	}
-	return nil
 }

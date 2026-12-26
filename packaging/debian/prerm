@@ -3,16 +3,7 @@
 #
 # TWO things happen here and the order matters.
 #
-# First, the `systemctl disable` that the installer's own uninstall deliberately does
-# NOT do. That is a handoff, not an omission: a plain `mosdns_installer.py
-# uninstall` with no package removal behind it would disable a unit the operator
-# still has installed, and leaving a machine's resolver enabled when the operator
-# asked for the daemon to stop -- but the package to stay -- is not what anyone
-# meant. prerm knows the files are about to go: dpkg is removing this package.
-# Here an unconditional disable of every unit in this package is correct, and it
-# costs one call each.
-#
-# Second, the uninstall transaction, which is the part that changes the machine.
+# First, the uninstall transaction, which is the part that changes the machine.
 # It stops the three timers first, because they are the only units that write
 # anything, then puts the recorded NetworkManager values back and reactivates the
 # connection, then reads the device to prove it took them, and only then stops the
@@ -24,6 +15,19 @@
 # unknown schema, a missing connection, or a value somebody else has since changed.
 # That refusal is the correct answer, and the report it prints is the deliverable
 # rather than a log line.
+#
+# Second, only after that transaction succeeds, the `systemctl disable` that the
+# installer's own uninstall deliberately does NOT do. That is a handoff, not an
+# omission: a plain `mosdns_installer.py uninstall` with no package removal behind
+# it would disable a unit the operator still has installed, and leaving a machine's
+# resolver enabled when the operator asked for the daemon to stop -- but the
+# package to stay -- is not what anyone meant. prerm knows the files are about to
+# go: dpkg is removing this package. Here a disable of every unit in this package
+# is then correct, and it costs one call each.
+#
+# Doing the disable first would reverse that handoff on every refusal: dpkg aborts
+# the removal, the package stays installed, and its units would already have been
+# disabled. So the disable is unreachable unless the uninstaller returned zero.
 #
 # WHAT dpkg DOES WITH A FAILURE, because it is the sentence the first version of
 # this script got wrong in the direction that matters. dpkg ABORTS a removal whose
@@ -66,24 +70,22 @@ INSTALLER=/usr/lib/mosdns-router/mosdns_installer.py
 
 case "$1" in
 remove|deconfigure)
-	# The two daemons and the four timers, and nothing else: a unit that is
-	# already stopped is left stopped, and one that was never enabled is not
-	# touched, so this is cheap on a machine where the transaction refused.
-	#
-	# The watchdog is in this list and the reason is not tidiness. It is the only
-	# unit in this package that changes the machine by itself, and a removal that
-	# left its timer enabled would leave a mechanism running
-	# `emergency-rollback` against a connection whose record the uninstaller is
-	# about to delete -- unattended, on a timer, on the machine somebody is
-	# trying to put back.
-	if [ -d /run/systemd/system ]; then
-		systemctl disable mosdns-router.service dnscrypt-proxy.service \
-			mosdns-cdn-optimizer.timer mosdns-cdn-health.timer \
-			mosdns-list-check.timer mosdns-watchdog.timer
-	fi
-
 	if "$INSTALLER" uninstall; then
-		:
+		# The two daemons and the four timers, and nothing else: a unit that is
+		# already stopped is left stopped, and one that was never enabled is not
+		# touched, so this is cheap on a machine where the transaction refused.
+		#
+		# The watchdog is in this list and the reason is not tidiness. It is the only
+		# unit in this package that changes the machine by itself, and a removal that
+		# left its timer enabled would leave a mechanism running
+		# `emergency-rollback` against a connection whose record the uninstaller is
+		# about to delete -- unattended, on a timer, on the machine somebody is
+		# trying to put back.
+		if [ -d /run/systemd/system ]; then
+			systemctl disable mosdns-router.service dnscrypt-proxy.service \
+				mosdns-cdn-optimizer.timer mosdns-cdn-health.timer \
+				mosdns-list-check.timer mosdns-watchdog.timer
+		fi
 	else
 		status=$?
 		case "$status" in

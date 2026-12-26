@@ -80,16 +80,17 @@ CONTROL_USER=mosdns-router-cdn
 RESOLVER_USER=mosdns-router-dnscrypt
 
 # The identities this package used before ruling 191(d), kept only so an upgrade can
-# move the machine off them. They are the names most likely to be somebody else's:
-# `dnscrypt-proxy` is the upstream package's own group, and `mosdns` is short enough
-# that an unrelated system package can plausibly have claimed it. The postinst used
-# to say so out loud when it found the resolver group already present -- "this
-# install is using it rather than creating it ... the two are now sharing one
-# identity" -- which is an admission that this package could take an identity away
-# from a purge. Renaming removes the collision rather than reporting it.
+# report them for an operator to review. They are the names most likely to be
+# somebody else's: `dnscrypt-proxy` is the upstream package's own group, and `mosdns`
+# is short enough that an unrelated system package can plausibly have claimed it.
+# The postinst used to say so out loud when it found the resolver group already
+# present -- "this install is using it rather than creating it ... the two are now
+# sharing one identity" -- which is an admission that this package could take an
+# identity away from a purge. Renaming removes the collision, and because ownership
+# of the old names cannot be proved from here, they are reported rather than removed.
 #
-# These are read, never created. A machine that has never run this package has no
-# old accounts and the migration below does nothing at all.
+# These are read, never created or removed. A machine that has never run this
+# package has no old accounts and the migration below does nothing at all.
 LEGACY_STATE_GROUP=mosdns
 LEGACY_ROUTER_USER=mosdns
 LEGACY_CONTROL_USER=mosdns-cdn
@@ -195,19 +196,20 @@ adduser --system --no-create-home --home /nonexistent \
 #
 # The unit files are package files, so `User=`/`Group=` became the new names the
 # moment dpkg unpacked them, which is why this runs before anything is started. All
-# that is left is to hand the state trees to the new group and then drop the old
-# accounts, and the order of those two is the whole of it: a file still owned by a
-# group that is about to be deleted leaves the units unable to read it, and nothing
-# in the transaction would say why.
+# that is left is to hand the state trees to the new group and report the old
+# accounts for an operator to review: this script cannot prove those old names were
+# created by this package, so it must not remove them. The order of the handoff
+# still matters: files left on a group an operator later removes become files owned
+# by a gid that resolves to nothing, and nothing in the transaction would say why.
 #
 # WHY THE `chgrp` IS RECURSIVE, because the non-recursive version of this line was
 # correct-looking, passed a shape test, and took a machine's DNS down.
 #
 # `chgrp` on a directory moves THE DIRECTORY'S group and nothing else: every file
 # inside it keeps the gid it was created with. So walking the four state directories
-# one at a time moved the directories and left the files behind -- and the next
-# paragraph deletes the group those files were group-owned by, which leaves them
-# owned by a gid that resolves to nothing at all.
+# one at a time moved the directories and left the files behind -- and if an
+# operator later removes the old group, those files are left owned by a gid that
+# resolves to nothing at all.
 #
 # At 0640, a file whose group does not exist is a file ONLY ROOT CAN READ. That is
 # where this stopped being a rename and became an outage, in two directions:
@@ -284,32 +286,26 @@ done
 if [ -d /run/mosdns/watchdog ]; then
 	chgrp root /run/mosdns/watchdog
 fi
-# Then the old accounts, and only those this package's own postinst created: the
-# three users, then the two groups. `deluser --system` removes the account and leaves
-# files it owns alone, which is the behaviour wanted here -- a file owned by the old
-# `mosdns` group outside the two trees above is left for an operator, and is named
-# in postrm's purge arm if it is still there at that point.
-#
-# Every removal is `||` a message rather than fatal: an upgrade that cannot drop an
-# old account has still moved the state directories, and refusing to finish leaves a
-# machine that cannot resolve rather than one with a stale account.
-for user in "$LEGACY_ROUTER_USER" "$LEGACY_CONTROL_USER"; do
+# Then report the old accounts and leave them alone. The names cannot prove
+# ownership: `dnscrypt-proxy` is the upstream package's own identity, and `mosdns`
+# is generic enough that another package may have created it. Removing either on an
+# upgrade could take the name away from that package while its processes and files
+# still use it. The state trees above have already moved to the new group, so what
+# remains is a decision for an operator who can inspect the machine.
+for user in "$LEGACY_ROUTER_USER" "$LEGACY_CONTROL_USER" "$LEGACY_RESOLVER_USER"; do
 	if getent passwd "$user" >/dev/null 2>&1; then
-		deluser --system "$user" || echo "postinst: could not remove the old $user account; it is" \
-			"left alone rather than forced, and postrm will say so again on a purge." >&2
+		echo "postinst: the old $user account still exists and has been left alone:" >&2
+		echo "postinst: this package cannot prove it created that name, so removing it could" >&2
+		echo "postinst: take an account another package still uses. Review it, then remove it by hand:" >&2
+		echo "postinst:   sudo deluser --system $user" >&2
 	fi
 done
-if getent passwd "$LEGACY_RESOLVER_USER" >/dev/null 2>&1; then
-	# Its own group has to go too, and the user first because the group is its
-	# primary group.
-	deluser --system "$LEGACY_RESOLVER_USER" || echo "postinst: could not remove the old" \
-		"$LEGACY_RESOLVER_USER account; it is left alone rather than forced." >&2
-fi
 for group in "$LEGACY_RESOLVER_USER" "$LEGACY_STATE_GROUP"; do
 	if getent group "$group" >/dev/null 2>&1; then
-		delgroup --system "$group" || echo "postinst: could not remove the old $group group; it" \
-			"is left alone rather than forced, and files owned by it are named in" \
-			"postrm's purge arm." >&2
+		echo "postinst: the old $group group still exists and has been left alone:" >&2
+		echo "postinst: this package cannot prove it created that name, so removing it could" >&2
+		echo "postinst: take a group another package still uses. Review it, then remove it by hand:" >&2
+		echo "postinst:   sudo delgroup --system $group" >&2
 	fi
 done
 

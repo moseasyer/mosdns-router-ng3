@@ -294,12 +294,16 @@ def _try_control_lock(root: Path, create: bool = False):
         import fcntl
 
         try:
-            if create:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                descriptor = os.open(path, os.O_CREAT | os.O_RDONLY, LOCK_MODE)
-                os.fchmod(descriptor, LOCK_MODE)
-            else:
-                descriptor = os.open(path, os.O_RDONLY)
+            directory_fd, _created = _open_directory_chain(
+                root, path.parent, create=create, create_mode=0o777
+            )
+            try:
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                if create:
+                    flags |= os.O_CREAT
+                descriptor = os.open(path.name, flags, LOCK_MODE, dir_fd=directory_fd)
+            finally:
+                os.close(directory_fd)
         except FileNotFoundError:
             # Absence is free, and the comment above says why. The block runs
             # with no descriptor held, which is the same state as holding a lock
@@ -311,7 +315,14 @@ def _try_control_lock(root: Path, create: bool = False):
                 f"is mutating this machine's DNS right now cannot be established"
             ) from None
         if descriptor is not None:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise LockUnavailable(
+                    f"{CONTROL_LOCK} is {_path_state(path)}, not a regular file, so the control "
+                    "lock cannot be taken through it"
+                )
             try:
+                if create:
+                    os.fchmod(descriptor, LOCK_MODE)
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
                 if error.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
@@ -1314,9 +1325,10 @@ def _installation_is_ours(root: Path) -> bool:
     contents -- then a machine can pass one and fail the other, and the operator
     is left with a refusal that no fact on the machine supports.
     """
+    path = root / MANAGED_BY.lstrip("/")
     try:
-        return (root / MANAGED_BY.lstrip("/")).read_text(encoding="utf-8").strip() == MANAGED_BY_VALUE
-    except (OSError, UnicodeDecodeError):
+        return _read_regular_bytes(path).decode("utf-8").strip() == MANAGED_BY_VALUE
+    except (_NotRegularFile, OSError, UnicodeDecodeError):
         return False
 
 
@@ -1942,6 +1954,164 @@ def _path_state(path: Path) -> str:
     if stat.S_ISREG(info.st_mode):
         return "a regular file"
     return "neither a regular file nor a directory"
+
+
+class _NotRegularFile(Exception):
+    """A path opened without following links was not a regular file."""
+
+    def __init__(self, state: str) -> None:
+        self.state = state
+
+    def __str__(self) -> str:
+        return self.state
+
+
+def _open_directory_chain(
+    root: Optional[Path], directory: Path, create: bool, create_mode: int = 0o777
+) -> tuple:
+    """Open ``directory`` without following a symbolic link below ``root``.
+
+    Returns ``(descriptor, created_final)``. Each component is opened relative
+    to the previous one with ``O_DIRECTORY | O_NOFOLLOW``, so a link anywhere in
+    the chain is refused by the kernel rather than followed, and a missing
+    component is created only when the caller asked. ``root=None`` opens the
+    directory itself with ``O_NOFOLLOW`` and no chain walk, which is all the
+    direct marker undo needs.
+
+    The state directories themselves are left at the modes and ACLs postinst
+    provisions (2770 with group write for the three under /var/lib/mosdns):
+    both service identities must create and replace files there, so narrowing
+    them is not a safe change to make from here. Refusing a symlinked component
+    is the change that closes the redirect without changing that sharing.
+    """
+    if root is None:
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        return descriptor, False
+    relative = directory.relative_to(root)
+    parts = relative.parts
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    created_final = False
+    try:
+        for index, part in enumerate(parts):
+            final = index == len(parts) - 1
+            created_here = False
+            try:
+                next_descriptor = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor
+                )
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, create_mode if final else 0o777, dir_fd=descriptor)
+                    created_here = True
+                except FileExistsError:
+                    pass
+                next_descriptor = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor
+                )
+            os.close(descriptor)
+            descriptor = next_descriptor
+            if final and created_here:
+                created_final = True
+        return descriptor, created_final
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _open_regular_no_follow(path: Path) -> int:
+    """Open a regular file read-only without following a link, or refuse."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise _NotRegularFile(_path_state(path))
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def _read_all(descriptor: int) -> bytes:
+    chunks = []
+    while True:
+        chunk = os.read(descriptor, 65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _read_regular_bytes(path: Path) -> bytes:
+    descriptor = _open_regular_no_follow(path)
+    try:
+        return _read_all(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _write_atomic(root: Optional[Path], path: Path, contents: str, mode: int) -> None:
+    """Write ``contents`` through a same-directory temporary and a rename.
+
+    The target, if present, must be a regular file. A symbolic link there is
+    refused rather than followed or replaced, and a directory is refused rather
+    than unlinked. The staged file is created with ``O_CREAT | O_EXCL |
+    O_NOFOLLOW``, pinned to ``mode`` with ``fchmod``, written and fsynced, then
+    renamed into place with ``os.replace``; a failure removes the staged name so
+    nothing this call created is left behind.
+    """
+    directory_fd, _created = _open_directory_chain(root, path.parent, create=False)
+    try:
+        try:
+            existing = os.stat(path.name, dir_fd=directory_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if stat.S_ISLNK(existing.st_mode):
+                raise OSError(errno.ELOOP, f"{path} is a symbolic link")
+            if not stat.S_ISREG(existing.st_mode):
+                raise OSError(errno.EINVAL, f"{path} is not a regular file")
+        payload = contents.encode("utf-8")
+        staged = None
+        descriptor = None
+        for attempt in range(100):
+            candidate = f".{path.name}.{os.getpid()}.{attempt}.tmp"
+            try:
+                descriptor = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    mode,
+                    dir_fd=directory_fd,
+                )
+                staged = candidate
+                break
+            except FileExistsError:
+                continue
+        if descriptor is None or staged is None:
+            raise OSError(errno.EEXIST, f"no temporary file for {path} could be created")
+        replaced = False
+        try:
+            try:
+                os.fchmod(descriptor, mode)
+                view = memoryview(payload)
+                while view:
+                    written = os.write(descriptor, view)
+                    if written <= 0:
+                        raise OSError(errno.EIO, f"a short write to {path}")
+                    view = view[written:]
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+            os.replace(staged, path.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+            replaced = True
+        finally:
+            if not replaced:
+                try:
+                    os.unlink(staged, dir_fd=directory_fd)
+                except OSError:
+                    pass
+    finally:
+        os.close(directory_fd)
 
 
 def check_control_lock(root: Path, run: CommandRunner, report: Preflight) -> None:
@@ -2828,10 +2998,23 @@ def _stamp(moment: datetime.datetime) -> str:
 
 
 def _read_text(path: Path, what: str) -> str:
-    """Read a file the transaction cannot go on without, or refuse."""
+    """Read a file the transaction cannot go on without, or refuse.
+
+    Opened with ``O_NOFOLLOW`` and checked with ``fstat`` on the same
+    descriptor the bytes come from, so a link swapped in between the check and
+    the read is refused rather than followed, and a FIFO cannot block it.
+    """
     try:
-        return path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
+        return _read_regular_bytes(path).decode("utf-8")
+    except _NotRegularFile as error:
+        raise InstallRefused(f"{what} ({path}) could not be read: {error.state}") from error
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise InstallRefused(
+                f"{what} ({path}) could not be read: {_path_state(path)}"
+            ) from error
+        raise InstallRefused(f"{what} ({path}) could not be read: {error}") from error
+    except UnicodeDecodeError as error:
         raise InstallRefused(f"{what} ({path}) could not be read: {error}") from error
 
 
@@ -3552,20 +3735,26 @@ def write_backup(root: Path, document: dict) -> tuple:
     """
     document = _carried_forward(root, document)
     directory = root / INSTALLER_DIRECTORY.lstrip("/")
-    if _path_state(directory) == "absent":
+    try:
+        directory_fd, created = _open_directory_chain(
+            root, directory, create=True, create_mode=INSTALLER_DIRECTORY_MODE
+        )
         try:
-            directory.mkdir(parents=True, mode=INSTALLER_DIRECTORY_MODE)
-            directory.chmod(INSTALLER_DIRECTORY_MODE)
-        except OSError as error:
-            raise InstallRefused(
-                f"{INSTALLER_DIRECTORY} could not be created ({error}); it is where the record of "
-                "this machine's original DNS settings lives, so an install that cannot write it "
-                "must not change anything"
-            ) from error
+            if created:
+                os.fchmod(directory_fd, INSTALLER_DIRECTORY_MODE)
+        finally:
+            os.close(directory_fd)
+    except OSError as error:
+        raise InstallRefused(
+            f"{INSTALLER_DIRECTORY} could not be created ({error}); it is where the record of "
+            "this machine's original DNS settings lives, so an install that cannot write it "
+            "must not change anything"
+        ) from error
     path = root / BACKUP_PATH.lstrip("/")
     try:
-        path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        path.chmod(BACKUP_MODE)
+        _write_atomic(
+            root, path, json.dumps(document, indent=2, sort_keys=True) + "\n", BACKUP_MODE
+        )
     except OSError as error:
         raise InstallRefused(
             f"{path} could not be written ({error}); this install changes NetworkManager's DNS and "
@@ -3591,26 +3780,51 @@ def validate_backup(root: Path, document: dict) -> None:
     not tell an operator which of the two it was.
     """
     path = root / BACKUP_PATH.lstrip("/")
-    state = _path_state(path)
-    if state != "a regular file":
+    try:
+        descriptor = _open_regular_no_follow(path)
+    except _NotRegularFile as error:
         raise InstallRefused(
-            f"{BACKUP_PATH} is {state} after being written, so the record of this machine's "
+            f"{BACKUP_PATH} is {error.state} after being written, so the record of this machine's "
             "original DNS settings cannot be read back; nothing has been changed, and a backup "
             "that cannot be read is not a backup"
-        )
-    try:
-        mode = stat.S_IMODE(path.lstat().st_mode)
-    except OSError as error:
-        raise InstallRefused(
-            f"{BACKUP_PATH} could not be stat'd after being written: {error}"
         ) from error
-    if mode != BACKUP_MODE:
-        raise InstallRefused(
-            f"{BACKUP_PATH} is at mode {mode:04o} rather than {BACKUP_MODE_OCTAL}; it names this "
-            "machine's resolvers and its connection, so it is readable by root and by nobody else, "
-            "and an install that cannot make it so must not change anything"
-        )
-    text = _read_text(path, "the backup")
+    except OSError as error:
+        state = _path_state(path)
+        if state != "a regular file":
+            raise InstallRefused(
+                f"{BACKUP_PATH} is {state} after being written, so the record of this machine's "
+                "original DNS settings cannot be read back; nothing has been changed, and a backup "
+                "that cannot be read is not a backup"
+            ) from error
+        try:
+            mode = stat.S_IMODE(path.lstat().st_mode)
+        except OSError:
+            mode = None
+        if mode != BACKUP_MODE:
+            if mode is None:
+                raise InstallRefused(
+                    f"{BACKUP_PATH} could not be stat'd after being written: {error}"
+                ) from error
+            raise InstallRefused(
+                f"{BACKUP_PATH} is at mode {mode:04o} rather than {BACKUP_MODE_OCTAL}; it names this "
+                "machine's resolvers and its connection, so it is readable by root and by nobody "
+                "else, and an install that cannot make it so must not change anything"
+            ) from error
+        raise InstallRefused(f"the backup ({path}) could not be read: {error}") from error
+    try:
+        mode = stat.S_IMODE(os.fstat(descriptor).st_mode)
+        if mode != BACKUP_MODE:
+            raise InstallRefused(
+                f"{BACKUP_PATH} is at mode {mode:04o} rather than {BACKUP_MODE_OCTAL}; it names this "
+                "machine's resolvers and its connection, so it is readable by root and by nobody "
+                "else, and an install that cannot make it so must not change anything"
+            )
+        try:
+            text = _read_all(descriptor).decode("utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise InstallRefused(f"the backup ({path}) could not be read: {error}") from error
+    finally:
+        os.close(descriptor)
     try:
         written = json.loads(text)
     except ValueError as error:
@@ -3953,12 +4167,13 @@ def _verify(
         )
 
 
-def _undo_marker(path: Path, previous: Optional[str]) -> None:
+def _undo_marker(path: Path, previous: Optional[str], root: Optional[Path] = None) -> None:
     """Put the ownership marker back the way it was, byte for byte.
 
     A marker that was not there is removed, and one that was is written back
     exactly, because on a re-install the marker that was there belongs to a router
-    that is still installed and still running.
+    that is still installed and still running. The rewrite goes through the same
+    atomic, link-refusing write as the forward step.
     """
     if previous is None:
         try:
@@ -3966,8 +4181,7 @@ def _undo_marker(path: Path, previous: Optional[str]) -> None:
         except FileNotFoundError:
             return
     else:
-        path.write_text(previous, encoding="utf-8")
-        path.chmod(MARKER_MODE)
+        _write_atomic(root, path, previous, MARKER_MODE)
 
 
 def _commit_marker(root: Path, transaction: Transaction) -> None:
@@ -3989,15 +4203,16 @@ def _commit_marker(root: Path, transaction: Transaction) -> None:
     if _path_state(path) == "a regular file":
         previous = _read_text(path, "the existing ownership marker")
     try:
-        path.write_text(MANAGED_BY_VALUE + "\n", encoding="utf-8")
-        path.chmod(MARKER_MODE)
+        _write_atomic(root, path, MANAGED_BY_VALUE + "\n", MARKER_MODE)
     except OSError as error:
         raise InstallRefused(
             f"{MANAGED_BY} could not be written ({error}); the marker is what tells an uninstall "
             "that the DNS on this machine is this package's, so an install that cannot record that "
             "is being undone rather than claimed as installed"
         ) from error
-    transaction.apply_unit(f"writing {MANAGED_BY}", lambda: _undo_marker(path, previous))
+    transaction.apply_unit(
+        f"writing {MANAGED_BY}", lambda: _undo_marker(path, previous, root)
+    )
 
 
 def _run_transaction(
@@ -4796,8 +5011,8 @@ def _read_marker(root: Path) -> List[str]:
             "on this machine claims the DNS is this package's"
         ]
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
+        text = _read_regular_bytes(path).decode("utf-8")
+    except (_NotRegularFile, OSError, UnicodeDecodeError) as error:
         return [f"the ownership marker at {MANAGED_BY} could not be read ({error})"]
     said = text.strip()
     if said != MANAGED_BY_VALUE:
@@ -4831,8 +5046,8 @@ def _read_backup(root: Path) -> tuple:
             "not record"
         ]
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as error:
+        text = _read_regular_bytes(path).decode("utf-8")
+    except (_NotRegularFile, OSError, UnicodeDecodeError) as error:
         return None, [f"{BACKUP_PATH} could not be read ({error})"]
     try:
         document = json.loads(text)

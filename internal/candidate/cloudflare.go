@@ -64,6 +64,10 @@ type HTTPCloudflareSource struct {
 	baseURL   string
 	cachePath string
 	pin       PinnedSnapshotPaths
+	// ops are the file operations range publication is built from. They are a
+	// field so a test can make one of them fail and observe what the pair is left
+	// as; production uses the real file operations.
+	ops fileOps
 }
 
 var _ CloudflareSource = (*HTTPCloudflareSource)(nil)
@@ -89,7 +93,7 @@ func NewCloudflareSource(client *http.Client, baseURL, cachePath string) (*HTTPC
 	if parsed.Scheme != "https" || parsed.Host == "" {
 		return nil, fmt.Errorf("cloudflare source %q must be an https URL", baseURL)
 	}
-	return &HTTPCloudflareSource{client: client, baseURL: baseURL, cachePath: cachePath}, nil
+	return &HTTPCloudflareSource{client: client, baseURL: baseURL, cachePath: cachePath, ops: defaultFileOps()}, nil
 }
 
 // Candidates samples the published IPv4 ranges into at most limit candidates.
